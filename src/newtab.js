@@ -14,7 +14,7 @@ import {
   SHORTCUT_ROW_MAX_WIDTH,
   SHORTCUT_TILE_WIDTH
 } from './config.js';
-import { track } from './telemetry.js';
+import { trackBeforeLeaving, wakeWorker } from './telemetry.js';
 import { applyGoogleAppsVisibility, initGoogleApps } from './googleApps.js';
 
 const SHOULD_INIT = !(typeof globalThis !== 'undefined' && globalThis.__SWW_SKIP_INIT__ === true);
@@ -56,7 +56,7 @@ export function getInitial(site) {
   }
 }
 
-export function getVisibleShortcutCount(container) {
+function getVisibleShortcutCount(container) {
   if (!container) {
     return MAX_SHORTCUTS;
   }
@@ -92,6 +92,14 @@ export function renderShortcuts(sites, container) {
     const iconWrapper = document.createElement('div');
     iconWrapper.className = 'shortcut-icon';
 
+    // letter tile when there is no favicon, or it fails to load
+    const appendInitial = () => {
+      const initial = document.createElement('span');
+      initial.className = 'shortcut-initial';
+      initial.textContent = getInitial(site);
+      iconWrapper.appendChild(initial);
+    };
+
     const faviconUrl = getFaviconUrl(site.url);
     if (faviconUrl) {
       const img = document.createElement('img');
@@ -100,24 +108,21 @@ export function renderShortcuts(sites, container) {
       img.loading = 'lazy';
       img.addEventListener('error', () => {
         img.remove();
-        const initial = document.createElement('span');
-        initial.className = 'shortcut-initial';
-        initial.textContent = getInitial(site);
-        iconWrapper.appendChild(initial);
+        appendInitial();
       });
       iconWrapper.appendChild(img);
     } else {
-      const initial = document.createElement('span');
-      initial.className = 'shortcut-initial';
-      initial.textContent = getInitial(site);
-      iconWrapper.appendChild(initial);
+      appendInitial();
     }
 
     const label = document.createElement('span');
     label.className = 'shortcut-label';
     label.textContent = getShortcutLabel(site);
 
-    tile.addEventListener('click', () => track('shortcut_clicked', { slot: index + 1 }));
+    // hovering, tabbing to or touching a tile comes just before opening it
+    tile.addEventListener('pointerenter', wakeWorker);
+    tile.addEventListener('focus', wakeWorker);
+    tile.addEventListener('click', () => trackBeforeLeaving('shortcut_clicked', { slot: index + 1 }));
     tile.appendChild(iconWrapper);
     tile.appendChild(label);
     container.appendChild(tile);
@@ -190,11 +195,10 @@ export function applyVisibility({ searchForm, shortcutsGrid, newtabExtras, showS
 
 async function getTopSites() {
   try {
-    if (typeof browser !== 'undefined' && browser.topSites) {
-      return await browser.topSites.get();
-    }
-    if (typeof chrome !== 'undefined' && chrome.topSites) {
-      return await chrome.topSites.get();
+    const api = (typeof browser !== 'undefined' && browser.topSites)
+      || (typeof chrome !== 'undefined' && chrome.topSites);
+    if (api) {
+      return await api.get();
     }
   } catch (error) {
     console.warn('[StarWarsWeather] topSites unavailable', error);

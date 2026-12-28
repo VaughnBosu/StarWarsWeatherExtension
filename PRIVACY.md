@@ -1,6 +1,6 @@
 # Star Wars Weather Privacy Policy
 
-Last updated: October 18, 2026
+Last updated: December 27, 2026
 
 Star Wars Weather turns your browser's new-tab page into a weather display. This policy explains what information the extension and its supporting service process, why they process it, and the choices you have.
 
@@ -55,10 +55,12 @@ The extension sends limited, sometimes sampled telemetry associated with a rando
 - extension and browser version, browser family, operating system, language, and page type;
 - counts of new tabs, cache hits, weather or place lookups, errors, and offline fallbacks;
 - feature settings and interactions;
-- the matched planet and day/night state; and
-- error categories or status codes and, when a manual location is selected, its country.
+- the setup steps you reach, and whether looking up your location during setup worked or why it did not (for example, permission denied or timed out);
+- the matched planet and day/night state;
+- error categories or status codes and, when a manual location is selected, its country; and
+- if the extension hits an unexpected error, the type of error and the position in the extension's own code where it happened, never the error's message.
 
-Telemetry does not include exact coordinates, city-search text, browsing history, visited URLs, or submitted search text. If you uninstall, your browser may open an optional feedback page carrying the pseudonymous installation identifier; providing feedback is voluntary.
+Telemetry does not include exact coordinates, city-search text, browsing history, visited URLs, or submitted search text. If you uninstall, your browser may open an optional feedback page carrying the pseudonymous installation identifier. Providing feedback is voluntary, and any answers you choose to send are stored with that identifier.
 
 Our infrastructure and third-party providers also receive ordinary network and security information such as IP address, request time, route, response status, and user-agent information. To prevent one source from consuming the shared upstream allowance, the supporting service may count cache-miss requests under one-way network-address fingerprints that rotate with each counting window (five minutes and one UTC day). The raw address is not placed in the application cache or application logs. Operational and security logs are designed not to include coordinates, city queries, browsing history, or persistent extension identifiers.
 

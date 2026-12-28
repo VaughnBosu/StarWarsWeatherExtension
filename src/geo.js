@@ -68,4 +68,33 @@ function stateToAbbreviation(state) {
   return entry ? entry[0] : trimmed;
 }
 
-export { US_STATE_MAP, stateToAbbreviation };
+/** "City, ST" for US places; "City, Region, CC" elsewhere. Empty without a city name. */
+function formatDisplayName(name, state, country) {
+  const cleanedName = (name ?? '').trim();
+  const cleanedState = (state ?? '').trim();
+  const cleanedCountry = (country ?? '').trim();
+
+  if (!cleanedName) {
+    return '';
+  }
+
+  const parts = [cleanedName];
+  if (cleanedCountry.toUpperCase() === 'US') {
+    if (cleanedState) {
+      parts.push(stateToAbbreviation(cleanedState));
+    }
+    return parts.join(', ');
+  }
+
+  if (cleanedState && cleanedState.toLowerCase() !== cleanedName.toLowerCase()) {
+    parts.push(cleanedState);
+  }
+
+  if (cleanedCountry) {
+    parts.push(cleanedCountry);
+  }
+
+  return parts.join(', ');
+}
+
+export { formatDisplayName, stateToAbbreviation };

@@ -3,13 +3,15 @@ Open a new tab page display a star wars background based on the weather!
 This extension is for Firefox and Chrome
 
 ## Background
-A while back there was a website by Tom Scott that would get the weather in an area and compare it to a Star Wars planet. This website has since stopped working due to reasons listed [here](https://www.tomscott.com/weather/starwars/). My project revives and expands on this idea, there are now 13 planets, and each one has 2 images for day and night. This also uses more data about the climate like humidity, wind speeds and elevation. This extension has options for Fahrenheit and Celsius.
+A while back there was a website by Tom Scott that would get the weather in an area and compare it to a Star Wars planet. This website has since stopped working due to reasons listed [here](https://www.tomscott.com/weather/starwars/). My project revives and expands on this idea: there are now 13 planets, each with day and night artwork, matched on temperature, conditions, humidity and wind speed. It supports Fahrenheit and Celsius, and English, Spanish and Traditional Chinese.
 
 ## How does it work?
 1. Get the user's location, or use a city selected in settings.
-2. Fetch the current weather and sunrise/sunset times (data from [OpenWeather](https://openweathermap.org/)).
+2. Fetch the current weather and sunrise/sunset times from the project's [backend](backend/README.md), which caches [OpenWeather](https://openweathermap.org/) data and keeps the provider key out of the extension.
 3. Match the conditions to a Star Wars planet.
-4. Show the day or night artwork for that planet.
+4. Show the day or night artwork for that planet, following the real sunrise and sunset.
+
+A reading is kept for an hour, so most new tabs render from the local cache. If the location or weather lookup fails, the last known reading is shown instead.
 
 ## How it Determines which Planet
 The rules in `src/planets.js` are checked **in order**, and the first one that matches wins.
@@ -39,10 +41,11 @@ Coruscant is also the fallback when nothing matches.
 
 ### Installation
 ```bash
-bun install  # Install dependencies
+bun install
+bun install --cwd backend   # the root test run also covers backend/tests
 cp src/env.example.js src/env.js
 ```
-CI generates `src/env.js` from the `BACKEND_BASE_URL` repository variable (the backend stack's `ApiBaseUrl` output); update it whenever the API host changes.
+`src/env.js` holds the backend URL and the analytics key, and is gitignored. CI generates it with `.github/scripts/write-env.sh` from the `BACKEND_BASE_URL` repository variable (the backend stack's `ApiBaseUrl` output); update that variable whenever the API host changes.
 
 ### Running the Extension
 No build step required - load the unpacked extension directly:
@@ -51,16 +54,22 @@ No build step required - load the unpacked extension directly:
 
 ### Testing
 ```bash
-bun test  # Run tests with Bun's built-in test runner
+bun test                  # extension and backend tests
+bun run test:extension    # src/__tests__ only
+bun run test:backend      # backend/tests only
 ```
 
-### Scripts
-- `bun install` - Install dependencies
-- `bun test` - Run tests
-- `bun run dev` - Run with watch mode for development
+### Project layout
+- `manifest.json`, `_locales/` - extension manifest and the English, Spanish and Traditional Chinese strings
+- `public/` - pages, styles and artwork (new tab, settings, popup, onboarding, tour, FAQ)
+- `src/` - extension code; `src/planets.js` holds the planet rules and `src/app.js` the new-tab weather flow
+- `backend/` - the weather API (AWS Lambda); see [backend/README.md](backend/README.md)
 
 ### CI/CD
-Pushes to `main` run the tests and publish a staged Chrome Web Store release.
+- `.github/workflows/test.yml` runs every test on pull requests and pushes.
+- `.github/workflows/upload.yml` runs on pushes to `main` that change the extension package: it runs the tests, builds `dist/`, and uploads a staged Chrome Web Store release. Bump `version` in `manifest.json` first; the store rejects a repeated version.
+
+See [CHANGELOG.md](CHANGELOG.md) for release notes and [PRIVACY.md](PRIVACY.md) for the privacy policy.
 
 ## Contributing
 Like the project? Please consider contributing to this project, lots of improvements and optimizations can be made.

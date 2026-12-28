@@ -1,34 +1,42 @@
 import {
   clearWeatherCache,
+  defaultUnitForLocale,
   getManualLocation,
   getPreferredLanguage,
   getPreferredUnit,
   getShowGoogleApps,
   getShowSearchBar,
   getShowShortcuts,
+  hasEarlierUse,
+  hasStoredUnit,
   isOnboardingComplete,
   markOnboardingComplete,
-  readGeocodeQueryCache,
   setManualLocation,
   setPreferredLanguage,
   setPreferredUnit,
   setShowGoogleApps,
   setShowSearchBar,
-  setShowShortcuts,
-  writeGeocodeQueryCache
+  setShowShortcuts
 } from './storage.js';
-import { loadLocalization, invalidateLocalizationCache } from './i18n.js';
-import { stateToAbbreviation } from './geo.js';
-import { GEOLOCATION_OPTIONS } from './config.js';
-import { searchLocations } from './backend-client.js';
-import { fetchLocationDetails } from './location-details.js';
-import { recordGeocodeCall, track } from './telemetry.js';
+import { applyTranslations, invalidateLocalizationCache, loadLocalization } from './i18n.js';
+import { formatDisplayName } from './geo.js';
+import {
+  GEOLOCATION_OPTIONS,
+  GEOLOCATION_PERMISSION_DENIED,
+  GEOLOCATION_RETRY_OPTIONS
+} from './config.js';
+import { fetchLocationDetails, fetchLocationSuggestions } from './location-details.js';
+import { requestOptionalPermissions } from './permissions.js';
+import { installErrorReporting, trackBeforeLeaving } from './telemetry.js';
 
 let currentLocalization = null;
 let locationMode = null; // 'auto' or 'manual'
 let locationDisplayName = '';
 let geolocating = false;
+let autoLookupId = 0; // bumped to disown a lookup the user has backed out of
+let manualSearchId = 0; // the same for a city search, which a newer one also replaces
 let onboardingStartedAt = 0;
+const trackedSteps = new Set();
 
 const SHOULD_INIT = !(typeof globalThis !== 'undefined' && globalThis.__SWW_SKIP_INIT__ === true);
 
@@ -37,7 +45,16 @@ if (SHOULD_INIT && typeof document !== 'undefined') {
 }
 
 async function initialize() {
+  installErrorReporting('onboarding');
   onboardingStartedAt = Date.now();
+
+  // Before anything that waits: most installs never finish setup, and some leave at once.
+  if (!isOnboardingComplete()) {
+    storeDefaultUnit();
+    trackStep(1);
+  }
+  syncUnitRadio(getPreferredUnit());
+
   const language = getPreferredLanguage();
   currentLocalization = await loadLocalization(language);
   applyTranslations(currentLocalization);
@@ -49,6 +66,33 @@ async function initialize() {
   }
 
   attachEventListeners();
+}
+
+/**
+ * New installs only. Users from before this default have no stored unit either, and must
+ * keep Fahrenheit, so getPreferredUnit() cannot apply it for everyone. Some of those never
+ * finished setup, so earlier use is what tells them apart.
+ */
+function storeDefaultUnit() {
+  try {
+    if (!hasStoredUnit() && !hasEarlierUse()) {
+      setPreferredUnit(defaultUnitForLocale(navigator.language));
+    }
+  } catch (error) {
+    console.warn('Failed to store the default unit', error);
+  }
+}
+
+/** First showing only, sent through the worker because people often leave mid-setup. */
+function trackStep(step) {
+  if (trackedSteps.has(step)) return;
+  trackedSteps.add(step);
+  trackBeforeLeaving('onboarding_step', { step });
+}
+
+function advanceToStep(n) {
+  showStep(n);
+  trackStep(n);
 }
 
 function showStep(n) {
@@ -66,35 +110,16 @@ function showStep(n) {
   });
 }
 
-function applyTranslations(localization) {
-  if (!localization) return;
-
-  document.querySelectorAll('[data-i18n]').forEach((el) => {
-    const key = el.getAttribute('data-i18n');
-    if (key) {
-      el.textContent = localization.getMessage(key) || '';
-    }
-  });
-
-  document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
-    const key = el.getAttribute('data-i18n-placeholder');
-    if (key) {
-      el.setAttribute('placeholder', localization.getMessage(key) || '');
-    }
-  });
-
-  document.querySelectorAll('[data-i18n-html]').forEach((el) => {
-    const key = el.getAttribute('data-i18n-html');
-    if (key) {
-      el.innerHTML = localization.getMessage(key) || '';
-    }
-  });
-}
-
 function syncLanguageRadio(language) {
   const radios = document.querySelectorAll('input[name="onboarding-lang"]');
   radios.forEach((radio) => {
     radio.checked = radio.value === language;
+  });
+}
+
+function syncUnitRadio(unit) {
+  document.querySelectorAll('input[name="onboarding-unit"]').forEach((radio) => {
+    radio.checked = radio.value === unit;
   });
 }
 
@@ -105,7 +130,7 @@ function attachEventListeners() {
 
   const startBtn = document.getElementById('startSetup');
   if (startBtn) {
-    startBtn.addEventListener('click', () => showStep(2));
+    startBtn.addEventListener('click', () => advanceToStep(2));
   }
 
   const autoBtn = document.getElementById('chooseAutoLocation');
@@ -152,18 +177,26 @@ function attachEventListeners() {
     radio.addEventListener('change', (e) => {
       setPreferredUnit(e.target.value);
       clearWeatherCache();
-      track('setting_changed', { setting: 'unit', value: e.target.value, surface: 'onboarding' });
+      trackBeforeLeaving('setting_changed', { setting: 'unit', value: e.target.value, surface: 'onboarding' });
     });
   });
 
   const searchBarCheckbox = document.getElementById('onboardingSearchBar');
   if (searchBarCheckbox) {
-    searchBarCheckbox.addEventListener('change', (e) => handleSearchBarToggle(e.target));
+    searchBarCheckbox.addEventListener('change', (e) => handlePermissionedToggle(e.target, {
+      permissions: ['search', 'history'],
+      setting: 'searchBar',
+      store: setShowSearchBar
+    }));
   }
 
   const shortcutsCheckbox = document.getElementById('onboardingShortcuts');
   if (shortcutsCheckbox) {
-    shortcutsCheckbox.addEventListener('change', (e) => handleShortcutsToggle(e.target));
+    shortcutsCheckbox.addEventListener('change', (e) => handlePermissionedToggle(e.target, {
+      permissions: ['topSites'],
+      setting: 'shortcuts',
+      store: setShowShortcuts
+    }));
   }
 
   const googleAppsCheckbox = document.getElementById('onboardingGoogleApps');
@@ -177,8 +210,9 @@ function attachEventListeners() {
     prefsNext.addEventListener('click', () => {
       markOnboardingComplete();
       // Pairs with the SDK's __install for the activation funnel; settings show which defaults stick.
-      track('onboarding_completed', {
+      trackBeforeLeaving('onboarding_completed', {
         durationMs: onboardingStartedAt ? Date.now() - onboardingStartedAt : 0,
+        locationMode: locationMode ?? 'none',
         unit: getPreferredUnit(),
         language: getPreferredLanguage(),
         searchBar: getShowSearchBar(),
@@ -186,7 +220,7 @@ function attachEventListeners() {
         googleApps: getShowGoogleApps()
       });
       renderSummary();
-      showStep(4);
+      advanceToStep(4);
     });
   }
 
@@ -202,7 +236,7 @@ function attachEventListeners() {
 
 async function handleLanguageChange(lang) {
   setPreferredLanguage(lang);
-  track('setting_changed', { setting: 'language', value: lang, surface: 'onboarding' });
+  trackBeforeLeaving('setting_changed', { setting: 'language', value: lang, surface: 'onboarding' });
   invalidateLocalizationCache(lang);
   currentLocalization = await loadLocalization(lang);
   applyTranslations(currentLocalization);
@@ -211,6 +245,8 @@ async function handleLanguageChange(lang) {
 function handleAutoLocation() {
   if (geolocating) return;
   geolocating = true;
+  autoLookupId += 1;
+  const lookupId = autoLookupId;
 
   const choices = document.getElementById('locationChoices');
   const status = document.getElementById('autoLocationStatus');
@@ -233,54 +269,86 @@ function handleAutoLocation() {
     message.className = 'status-message';
   }
 
-  if (!('geolocation' in navigator)) {
+  const fail = (errorCode) => {
     geolocating = false;
     showAutoError();
+    trackBeforeLeaving('onboarding_location', { method: 'auto', result: 'error', errorCode });
+  };
+
+  if (!('geolocation' in navigator)) {
+    fail('unsupported');
     return;
   }
 
-  navigator.geolocation.getCurrentPosition(
-    async (position) => {
-      geolocating = false;
-      if (spinner) spinner.classList.add('hidden');
+  const request = (options, onError) => {
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        if (lookupId === autoLookupId) useAutoPosition(position, lookupId);
+      },
+      (error) => {
+        if (lookupId === autoLookupId) onError(error);
+      },
+      options
+    );
+  };
+  const giveUp = (error) => fail(String(error?.code ?? 'unknown'));
 
-      const { latitude, longitude } = position.coords;
-      let cityName = '';
+  // The same single retry as the new tab's resolveLocation, for the same reasons.
+  request(GEOLOCATION_OPTIONS, (error) => {
+    if (error?.code === GEOLOCATION_PERMISSION_DENIED) {
+      giveUp(error);
+      return;
+    }
+    request(GEOLOCATION_RETRY_OPTIONS, giveUp);
+  });
+}
 
-      try {
-        cityName = await reverseGeocode(latitude, longitude);
-      } catch {
-        // location is usable without a city name
-      }
+async function useAutoPosition(position, lookupId) {
+  const spinner = document.getElementById('autoSpinner');
+  const message = document.getElementById('autoLocationMessage');
+  const actions = document.getElementById('autoLocationActions');
 
-      locationMode = 'auto';
-      locationDisplayName = cityName;
-      setManualLocation(null);
-      clearWeatherCache();
+  geolocating = false;
+  // Reported before the name lookup, which can outlast the user's patience.
+  trackBeforeLeaving('onboarding_location', { method: 'auto', result: 'found' });
+  if (spinner) spinner.classList.add('hidden');
 
-      const successText = currentLocalization?.getMessage('onboarding_auto_success', [cityName]) || `Location found: ${cityName}`;
-      if (message) {
-        message.textContent = successText;
-        message.className = 'status-message status-message--success';
-      }
+  const { latitude, longitude } = position.coords;
+  let cityName = '';
 
-      if (actions) {
-        actions.innerHTML = '';
-        actions.classList.remove('hidden');
-        const continueBtn = document.createElement('button');
-        continueBtn.type = 'button';
-        continueBtn.className = 'onboarding__btn onboarding__btn--primary';
-        continueBtn.textContent = currentLocalization?.getMessage('onboarding_prefs_continue') || 'Continue';
-        continueBtn.addEventListener('click', () => showStep(3));
-        actions.appendChild(continueBtn);
-      }
-    },
-    () => {
-      geolocating = false;
-      showAutoError();
-    },
-    GEOLOCATION_OPTIONS
-  );
+  try {
+    cityName = await reverseGeocode(latitude, longitude);
+  } catch {
+    // location is usable without a city name
+  }
+
+  if (lookupId !== autoLookupId) return;
+
+  locationMode = 'auto';
+  locationDisplayName = cityName;
+  setManualLocation(null);
+  clearWeatherCache();
+
+  // No place name (the lookup failed or found nothing): say the location is in use
+  // rather than "Location found:" with nothing after it.
+  const successText = cityName
+    ? (currentLocalization?.getMessage('onboarding_auto_success', [cityName]) || `Location found: ${cityName}`)
+    : (currentLocalization?.getMessage('onboarding_done_location_auto') || 'Using your current location');
+  if (message) {
+    message.textContent = successText;
+    message.className = 'status-message status-message--success';
+  }
+
+  if (actions) {
+    actions.innerHTML = '';
+    actions.classList.remove('hidden');
+    const continueBtn = document.createElement('button');
+    continueBtn.type = 'button';
+    continueBtn.className = 'onboarding__btn onboarding__btn--primary';
+    continueBtn.textContent = currentLocalization?.getMessage('onboarding_prefs_continue') || 'Continue';
+    continueBtn.addEventListener('click', () => advanceToStep(3));
+    actions.appendChild(continueBtn);
+  }
 }
 
 function showAutoError() {
@@ -330,10 +398,17 @@ async function reverseGeocode(lat, lon) {
   } catch {
     return '';
   }
-  return details ? formatLocationDisplay(details) : '';
+  return details ? formatDisplayName(details.name, details.state, details.country) : '';
+}
+
+/** Drops a lookup still in flight, so its answer cannot override what the user did next. */
+function cancelAutoLookup() {
+  autoLookupId += 1;
+  geolocating = false;
 }
 
 function showManualSearch() {
+  cancelAutoLookup();
   const choices = document.getElementById('locationChoices');
   const manual = document.getElementById('manualSearchArea');
   if (choices) choices.classList.add('hidden');
@@ -347,45 +422,25 @@ async function handleManualSearch(query) {
   const trimmed = (query || '').trim();
   if (!trimmed) return;
 
+  manualSearchId += 1;
+  const searchId = manualSearchId;
+
   const results = document.getElementById('manualSearchResults');
   if (results) {
-    results.innerHTML = '';
-    const searching = document.createElement('p');
-    searching.className = 'selection-message';
-    searching.textContent = currentLocalization?.getMessage('onboarding_manual_searching') || 'Searching...';
-    results.appendChild(searching);
+    showSearchMessage(results, 'onboarding_manual_searching', 'Searching...');
   }
 
   try {
-    const suggestions = await fetchGeocodingSuggestions(trimmed);
+    const suggestions = await fetchLocationSuggestions(trimmed);
+    if (searchId !== manualSearchId) return;
     renderManualResults(suggestions);
   } catch {
+    if (searchId !== manualSearchId) return;
     if (results) {
-      results.innerHTML = '';
-      const errorMsg = document.createElement('p');
-      errorMsg.className = 'selection-message';
-      errorMsg.textContent = currentLocalization?.getMessage('onboarding_manual_error') || 'Could not search for cities.';
-      results.appendChild(errorMsg);
+      showSearchMessage(results, 'onboarding_manual_error', 'Could not search for cities.');
     }
+    trackBeforeLeaving('onboarding_location', { method: 'manual', result: 'error' });
   }
-}
-
-/**
- * Own query-keyed store (shared with the settings popup) because the cache above
- * is keyed by coordinates, which a city-name search lacks until it returns.
- */
-async function fetchGeocodingSuggestions(query) {
-  const cached = readGeocodeQueryCache(query);
-  if (cached) {
-    // an empty stored entry is a remembered "no such city", so don't re-request it
-    return cached.results;
-  }
-
-  recordGeocodeCall();
-  const results = await searchLocations(query);
-  // Cache empty lists too (shorter negative TTL) so a typo doesn't re-request on every retry.
-  writeGeocodeQueryCache(query, results);
-  return results;
 }
 
 function renderManualResults(results) {
@@ -394,18 +449,10 @@ function renderManualResults(results) {
 
   container.innerHTML = '';
 
-  if (!Array.isArray(results) || results.length === 0) {
-    const noResults = document.createElement('p');
-    noResults.className = 'selection-message';
-    noResults.textContent = currentLocalization?.getMessage('onboarding_manual_no_results') || 'No matching cities found.';
-    container.appendChild(noResults);
-    return;
-  }
-
-  results.forEach((result) => {
+  (Array.isArray(results) ? results : []).forEach((result) => {
     if (typeof result.lat !== 'number' || typeof result.lon !== 'number') return;
 
-    const displayName = formatLocationDisplay(result);
+    const displayName = formatDisplayName(result.name, result.state, result.country);
     if (!displayName) return;
 
     const button = document.createElement('button');
@@ -425,46 +472,30 @@ function renderManualResults(results) {
       clearWeatherCache();
       locationMode = 'manual';
       locationDisplayName = displayName;
-      showStep(3);
+      trackBeforeLeaving('onboarding_location', { method: 'manual', result: 'selected' });
+      advanceToStep(3);
     });
 
     container.appendChild(button);
   });
 
   if (!container.childElementCount) {
-    const noResults = document.createElement('p');
-    noResults.className = 'selection-message';
-    noResults.textContent = currentLocalization?.getMessage('onboarding_manual_no_results') || 'No matching cities found.';
-    container.appendChild(noResults);
+    showSearchMessage(container, 'onboarding_manual_no_results', 'No matching cities found.');
+    trackBeforeLeaving('onboarding_location', { method: 'manual', result: 'no_results' });
   }
 }
 
-function formatLocationDisplay(result) {
-  const name = (result.name ?? '').trim();
-  const state = (result.state ?? '').trim();
-  const country = (result.country ?? '').trim();
-
-  if (!name) return '';
-
-  const parts = [name];
-
-  if (country.toUpperCase() === 'US') {
-    if (state) {
-      parts.push(stateToAbbreviation(state));
-    }
-  } else {
-    if (state && state.toLowerCase() !== name.toLowerCase()) {
-      parts.push(state);
-    }
-    if (country) {
-      parts.push(country);
-    }
-  }
-
-  return parts.join(', ');
+function showSearchMessage(container, messageKey, fallback) {
+  container.innerHTML = '';
+  const message = document.createElement('p');
+  message.className = 'selection-message';
+  message.textContent = currentLocalization?.getMessage(messageKey) || fallback;
+  container.appendChild(message);
 }
 
 function resetLocationStep() {
+  cancelAutoLookup();
+  manualSearchId += 1;
   const choices = document.getElementById('locationChoices');
   const autoStatus = document.getElementById('autoLocationStatus');
   const manual = document.getElementById('manualSearchArea');
@@ -477,51 +508,22 @@ function resetLocationStep() {
   if (results) results.innerHTML = '';
 }
 
-async function handleSearchBarToggle(checkbox) {
+/** A toggle whose feature needs an optional permission; a declined request unchecks it. */
+async function handlePermissionedToggle(checkbox, { permissions, setting, store }) {
   clearPermissionHint(checkbox);
 
-  if (checkbox.checked && typeof chrome !== 'undefined' && chrome.permissions) {
-    try {
-      const granted = await chrome.permissions.request({ permissions: ['search', 'history'] });
-      if (!granted) {
-        checkbox.checked = false;
-        showPermissionHint(checkbox);
-        return;
-      }
-    } catch {
-      checkbox.checked = false;
-      showPermissionHint(checkbox);
-      return;
-    }
+  if (checkbox.checked && !(await requestOptionalPermissions(permissions))) {
+    checkbox.checked = false;
+    showPermissionHint(checkbox);
+    return;
   }
-  setShowSearchBar(checkbox.checked);
-  track('setting_changed', { setting: 'searchBar', enabled: checkbox.checked, surface: 'onboarding' });
-}
-
-async function handleShortcutsToggle(checkbox) {
-  clearPermissionHint(checkbox);
-
-  if (checkbox.checked && typeof chrome !== 'undefined' && chrome.permissions) {
-    try {
-      const granted = await chrome.permissions.request({ permissions: ['topSites'] });
-      if (!granted) {
-        checkbox.checked = false;
-        showPermissionHint(checkbox);
-        return;
-      }
-    } catch {
-      checkbox.checked = false;
-      showPermissionHint(checkbox);
-      return;
-    }
-  }
-  setShowShortcuts(checkbox.checked);
-  track('setting_changed', { setting: 'shortcuts', enabled: checkbox.checked, surface: 'onboarding' });
+  store(checkbox.checked);
+  trackBeforeLeaving('setting_changed', { setting, enabled: checkbox.checked, surface: 'onboarding' });
 }
 
 function handleGoogleAppsToggle(checkbox) {
   setShowGoogleApps(checkbox.checked);
-  track('setting_changed', { setting: 'googleApps', enabled: checkbox.checked, surface: 'onboarding' });
+  trackBeforeLeaving('setting_changed', { setting: 'googleApps', enabled: checkbox.checked, surface: 'onboarding' });
 }
 
 function showPermissionHint(checkbox) {
@@ -567,20 +569,18 @@ function renderSummary() {
   const unitsText = currentLocalization?.getMessage('onboarding_done_units', [unitLabel]) || `Units: ${unitLabel}`;
   addSummaryItem(container, unitsText);
 
-  const searchOn = getShowSearchBar();
-  const searchKey = searchOn ? 'onboarding_done_search_on' : 'onboarding_done_search_off';
-  const searchText = currentLocalization?.getMessage(searchKey) || (searchOn ? 'Search bar: On' : 'Search bar: Off');
-  addSummaryItem(container, searchText);
-
-  const shortcutsOn = getShowShortcuts();
-  const shortcutsKey = shortcutsOn ? 'onboarding_done_shortcuts_on' : 'onboarding_done_shortcuts_off';
-  const shortcutsText = currentLocalization?.getMessage(shortcutsKey) || (shortcutsOn ? 'Shortcuts: On' : 'Shortcuts: Off');
-  addSummaryItem(container, shortcutsText);
-
-  const googleAppsOn = getShowGoogleApps();
-  const googleAppsKey = googleAppsOn ? 'onboarding_done_google_apps_on' : 'onboarding_done_google_apps_off';
-  const googleAppsText = currentLocalization?.getMessage(googleAppsKey) || (googleAppsOn ? 'Google apps: On' : 'Google apps: Off');
-  addSummaryItem(container, googleAppsText);
+  [
+    ['search', getShowSearchBar(), 'Search bar'],
+    ['shortcuts', getShowShortcuts(), 'Shortcuts'],
+    ['google_apps', getShowGoogleApps(), 'Google apps']
+  ].forEach(([feature, enabled, fallbackName]) => {
+    const state = enabled ? 'on' : 'off';
+    addSummaryItem(
+      container,
+      currentLocalization?.getMessage(`onboarding_done_${feature}_${state}`)
+        || `${fallbackName}: ${enabled ? 'On' : 'Off'}`
+    );
+  });
 }
 
 function addSummaryItem(container, text) {
@@ -590,27 +590,13 @@ function addSummaryItem(container, text) {
   container.appendChild(p);
 }
 
-// exported for tests
-
 export {
-  addSummaryItem,
-  applyTranslations,
   attachEventListeners,
   clearPermissionHint,
-  fetchGeocodingSuggestions,
-  formatLocationDisplay,
-  handleAutoLocation,
-  handleLanguageChange,
   handleManualSearch,
-  handleGoogleAppsToggle,
-  handleSearchBarToggle,
-  handleShortcutsToggle,
   initialize,
-  renderManualResults,
   renderSummary,
   resetLocationStep,
-  reverseGeocode,
-  showAutoError,
   showManualSearch,
   showPermissionHint,
   showStep,

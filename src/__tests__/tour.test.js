@@ -8,9 +8,9 @@ import {
   openSettingsPage,
   openTourPage,
   OPTIONS_PAGE_PATH,
-  PLANET_RULES,
   TOUR_PAGE_PATH
 } from '../tour.js';
+import { PLANET_RULES } from '../planets.js';
 
 globalThis.__SWW_SKIP_INIT__ = true;
 
@@ -53,7 +53,10 @@ describe('tour helpers', () => {
     const planet = { backgrounds: { day: 'hoth', night: 'hothNight' } };
     expect(getPlanetBackgroundClass(planet, 'day')).toBe('hoth');
     expect(getPlanetBackgroundClass(planet, 'night')).toBe('hothNight');
+    // a planet with only one piece of art uses it for both
     expect(getPlanetBackgroundClass({ backgrounds: { day: 'naboo' } }, 'night')).toBe('naboo');
+    expect(getPlanetBackgroundClass({ backgrounds: { night: 'nabooNight' } }, 'day')).toBe('nabooNight');
+    expect(getPlanetBackgroundClass({ backgrounds: {} }, 'day')).toBe('');
     expect(getPlanetBackgroundClass(null, 'day')).toBe('');
   });
 
@@ -67,7 +70,6 @@ describe('tour helpers', () => {
   test('isPlanetVisited checks visited list', () => {
     expect(isPlanetVisited('hoth', ['hoth', 'naboo'])).toBe(true);
     expect(isPlanetVisited('kamino', ['hoth', 'naboo'])).toBe(false);
-    expect(isPlanetVisited('', ['hoth'])).toBe(false);
     expect(isPlanetVisited('hoth', null)).toBe(false);
   });
 
@@ -107,6 +109,36 @@ describe('tour helpers', () => {
     const url = openSettingsPage();
     expect(url).toBe(`chrome-extension://test/${OPTIONS_PAGE_PATH}`);
     expect(created).toEqual([{ url }]);
+
+    // a section link, and the tour, go through the same tab API
+    expect(openSettingsPage({ hash: 'location' })).toBe(`chrome-extension://test/${OPTIONS_PAGE_PATH}#location`);
+    expect(openTourPage()).toBe(`chrome-extension://test/${TOUR_PAGE_PATH}`);
+    expect(created.map((entry) => entry.url)).toEqual([
+      `chrome-extension://test/${OPTIONS_PAGE_PATH}`,
+      `chrome-extension://test/${OPTIONS_PAGE_PATH}#location`,
+      `chrome-extension://test/${TOUR_PAGE_PATH}`
+    ]);
+  });
+
+  test('falls back to the browser namespace, then a window, then plain navigation', () => {
+    delete globalThis.chrome;
+    const created = [];
+    globalThis.browser = {
+      runtime: { getURL: (path) => `moz-extension://test/${path}` },
+      tabs: { create: (options) => created.push(options) }
+    };
+    expect(openSettingsPage()).toBe(`moz-extension://test/${OPTIONS_PAGE_PATH}`);
+    expect(created).toEqual([{ url: `moz-extension://test/${OPTIONS_PAGE_PATH}` }]);
+
+    delete globalThis.browser;
+    const opened = [];
+    globalThis.window = { open: (url, target) => opened.push([url, target]) };
+    expect(openSettingsPage()).toBe(`/${OPTIONS_PAGE_PATH}`);
+    expect(opened).toEqual([[`/${OPTIONS_PAGE_PATH}`, '_blank']]);
+
+    globalThis.window = { location: { href: '' } };
+    openTourPage();
+    expect(globalThis.window.location.href).toBe(`/${TOUR_PAGE_PATH}`);
   });
 });
 
@@ -197,6 +229,10 @@ describe('tour keyboard shortcuts and browser shortcuts', () => {
 
     const shiftRight = press({ key: 'ArrowRight', code: 'ArrowRight', shiftKey: true });
     expect(shiftRight.defaultPrevented).toBe(false);
+    expect(currentPlanet()).toBe(first);
+
+    const shiftLeft = press({ key: 'ArrowLeft', code: 'ArrowLeft', shiftKey: true });
+    expect(shiftLeft.defaultPrevented).toBe(false);
     expect(currentPlanet()).toBe(first);
   });
 

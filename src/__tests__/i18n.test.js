@@ -38,6 +38,16 @@ afterEach(() => {
 describe('formatMessage', () => {
   test('replaces placeholders', () => {
     expect(formatMessage('Hello $1 $1', ['there'])).toBe('Hello there there');
+    expect(formatMessage('$2 after $1', ['first', 'second'])).toBe('second after first');
+    expect(formatMessage('$1 of $2', [3, 13])).toBe('3 of 13');
+  });
+
+  test('inserts values literally and leaves unmatched placeholders alone', () => {
+    // a place name is arbitrary text; "$&" and "$1" in it are not replacement patterns
+    expect(formatMessage('Weather in: $1', ['A$&B'])).toBe('Weather in: A$&B');
+    expect(formatMessage('$1 and $2', ['$2', 'x'])).toBe('$2 and x');
+    expect(formatMessage('$1 costs $10', ['It'])).toBe('It costs $10');
+    expect(formatMessage('$1 $2', ['only'])).toBe('only $2');
   });
 
   test('returns template when no substitutions', () => {
@@ -105,6 +115,21 @@ describe('loadLocalization', () => {
     delete globalThis.chrome;
     globalThis.fetch = createFetchMock([{ json: {} }]);
 
-    await expect(loadLocalization('en')).rejects.toThrow();
+    await expect(loadLocalization('en')).rejects.toThrow('Browser runtime is not available');
+    expect(globalThis.fetch.calls.length).toBe(0);
+  });
+
+  test.each([
+    ['en', '_locales/en/messages.json', 'en'],
+    ['es-MX', '_locales/es/messages.json', 'es'],
+    ['ZH', '_locales/zh_TW/messages.json', 'zh'],
+    ['zh-Hant-TW', '_locales/zh_TW/messages.json', 'zh'],
+    ['fr', '_locales/en/messages.json', 'en'],
+    [undefined, '_locales/en/messages.json', 'en']
+  ])('language %s loads %s', async (requested, path, language) => {
+    globalThis.fetch = createFetchMock([{ json: { greeting: { message: 'x' } } }]);
+    const localization = await loadLocalization(requested);
+    expect(String(globalThis.fetch.calls[0])).toEndWith(path);
+    expect(localization.language).toBe(language);
   });
 });

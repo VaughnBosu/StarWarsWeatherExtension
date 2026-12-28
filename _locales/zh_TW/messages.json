@@ -5,9 +5,6 @@
   "extensionDescription": {
     "message": "開啟新分頁，即可看到依天氣顯示的星際大戰星球背景！"
   },
-  "loading_weather": {
-    "message": "正在載入天氣…"
-  },
   "error_weather_unavailable": {
     "message": "目前無法取得天氣資料。"
   },
@@ -16,9 +13,6 @@
   },
   "offline_random_planet": {
     "message": "感應器離線 — 訊號中斷。正在顯示隨機星系區域。"
-  },
-  "alert_geolocation_error": {
-    "message": "無法取得你的位置。請為此擴充功能啟用定位服務。詳情請參閱常見問題。"
   },
   "center_heading_prefix": {
     "message": "外面就像"
@@ -209,48 +203,6 @@
   "popup_settings_kicker": {
     "message": "偏好設定"
   },
-  "popup_github_cta": {
-    "message": "GitHub"
-  },
-  "popup_card_github_desc": {
-    "message": "@vaughnbosu"
-  },
-  "popup_card_rate_title": {
-    "message": "留下評分"
-  },
-  "popup_card_rate_desc": {
-    "message": "Chrome 線上應用程式商店"
-  },
-  "popup_card_source_title": {
-    "message": "原始碼"
-  },
-  "popup_card_source_desc": {
-    "message": "StarWarsWeatherExtension"
-  },
-  "popup_card_bug_title": {
-    "message": "回報錯誤"
-  },
-  "popup_card_bug_desc": {
-    "message": "在 GitHub 開啟 issue"
-  },
-  "popup_card_faq_title": {
-    "message": "常見問題"
-  },
-  "popup_card_faq_desc": {
-    "message": "常見疑問"
-  },
-  "popup_card_survey_title": {
-    "message": "問卷"
-  },
-  "popup_card_survey_desc": {
-    "message": "分享快速回饋"
-  },
-  "popup_card_coffee_title": {
-    "message": "請我喝杯咖啡"
-  },
-  "popup_card_coffee_desc": {
-    "message": "支持這個專案"
-  },
   "popup_subtitle": {
     "message": "依喜好調整新分頁：單位、語言、位置與介面元素。"
   },
@@ -271,9 +223,6 @@
   },
   "popup_tour_title": {
     "message": "銀河巡遊"
-  },
-  "popup_tour_hint": {
-    "message": "以全螢幕巡遊探索每顆星球的日間與夜間圖像。"
   },
   "popup_tour_open": {
     "message": "銀河巡遊"
@@ -370,9 +319,6 @@
   },
   "onboarding_welcome_cta": {
     "message": "開始設定"
-  },
-  "onboarding_language_label": {
-    "message": "語言"
   },
   "onboarding_location_title": {
     "message": "要如何取得你的天氣資訊？"
@@ -643,5 +589,14 @@
   },
   "passport_stamp_requirement": {
     "message": "$1 條件：$2"
+  },
+  "location_blocked_label": {
+    "message": "定位已關閉"
+  },
+  "location_not_found_label": {
+    "message": "找不到你的位置"
+  },
+  "location_blocked_choose_city": {
+    "message": "選擇你的城市"
   }
 }

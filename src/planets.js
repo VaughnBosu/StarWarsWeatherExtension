@@ -148,4 +148,9 @@ function explainMatch(rule, context = {}) {
   }
 }
 
-export { PLANET_RULES, DEFAULT_PLANET_RULE, explainMatch };
+/** Falls back to the English rule name when the locale has no entry. */
+function localizedPlanetName(planet, localization) {
+  return localization?.getMessage?.(`planet_${planet.id}_name`) || planet.name;
+}
+
+export { PLANET_RULES, DEFAULT_PLANET_RULE, explainMatch, localizedPlanetName };

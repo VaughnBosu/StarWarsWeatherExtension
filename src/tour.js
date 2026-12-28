@@ -1,19 +1,8 @@
 import { PLANET_RULES } from './planets.js';
+import { getExtensionRuntime } from './i18n.js';
 
 const TOUR_PAGE_PATH = 'public/tour.html';
 const OPTIONS_PAGE_PATH = 'public/options.html';
-
-function getRuntime() {
-  if (typeof browser !== 'undefined' && browser.runtime) {
-    return browser.runtime;
-  }
-
-  if (typeof chrome !== 'undefined' && chrome.runtime) {
-    return chrome.runtime;
-  }
-
-  return null;
-}
 
 function cyclePlanetIndex(index, delta, length = PLANET_RULES.length) {
   if (!Number.isFinite(length) || length <= 0) {
@@ -37,71 +26,28 @@ function getPlanetBackgroundClass(planet, timeOfDay) {
 }
 
 function getTourPlanet(index) {
-  const safeIndex = cyclePlanetIndex(index, 0, PLANET_RULES.length);
-  return PLANET_RULES[safeIndex] ?? null;
+  return PLANET_RULES[cyclePlanetIndex(index, 0)] ?? null;
 }
 
-function getTourPageUrl() {
-  const runtime = getRuntime();
-  if (!runtime?.getURL) {
-    return `/${TOUR_PAGE_PATH}`;
-  }
-
-  return runtime.getURL(TOUR_PAGE_PATH);
+function getExtensionPageUrl(path) {
+  const runtime = getExtensionRuntime();
+  return runtime?.getURL ? runtime.getURL(path) : `/${path}`;
 }
 
 function getOptionsPageUrl() {
-  const runtime = getRuntime();
-  if (!runtime?.getURL) {
-    return `/${OPTIONS_PAGE_PATH}`;
-  }
-
-  return runtime.getURL(OPTIONS_PAGE_PATH);
+  return getExtensionPageUrl(OPTIONS_PAGE_PATH);
 }
 
 function isPlanetVisited(planetId, visitedPlanets) {
-  if (!planetId || typeof planetId !== 'string') {
-    return false;
-  }
-
   return Array.isArray(visitedPlanets) && visitedPlanets.includes(planetId);
 }
 
-function openTourPage() {
-  const url = getTourPageUrl();
-
+function openInNewTab(url) {
   if (typeof chrome !== 'undefined' && chrome.tabs?.create) {
     chrome.tabs.create({ url });
-    return url;
-  }
-
-  if (typeof browser !== 'undefined' && browser.tabs?.create) {
+  } else if (typeof browser !== 'undefined' && browser.tabs?.create) {
     browser.tabs.create({ url });
-    return url;
-  }
-
-  if (typeof window !== 'undefined' && typeof window.open === 'function') {
-    window.open(url, '_blank');
-  }
-
-  return url;
-}
-
-function openSettingsPage() {
-  const url = getOptionsPageUrl();
-
-  // Full tab instead of the cramped options popup
-  if (typeof chrome !== 'undefined' && chrome.tabs?.create) {
-    chrome.tabs.create({ url });
-    return url;
-  }
-
-  if (typeof browser !== 'undefined' && browser.tabs?.create) {
-    browser.tabs.create({ url });
-    return url;
-  }
-
-  if (typeof window !== 'undefined') {
+  } else if (typeof window !== 'undefined') {
     if (typeof window.open === 'function') {
       window.open(url, '_blank');
     } else {
@@ -112,16 +58,27 @@ function openSettingsPage() {
   return url;
 }
 
+function openTourPage() {
+  return openInNewTab(getExtensionPageUrl(TOUR_PAGE_PATH));
+}
+
+/**
+ * Opens settings in a full tab rather than the cramped options popup. `hash` names a
+ * settings section, e.g. `location` focuses the city search.
+ */
+function openSettingsPage({ hash = '' } = {}) {
+  const url = getOptionsPageUrl();
+  return openInNewTab(hash ? `${url}#${hash}` : url);
+}
+
 export {
   TOUR_PAGE_PATH,
   OPTIONS_PAGE_PATH,
   cyclePlanetIndex,
   getPlanetBackgroundClass,
   getTourPlanet,
-  getTourPageUrl,
   getOptionsPageUrl,
   isPlanetVisited,
   openSettingsPage,
-  openTourPage,
-  PLANET_RULES
+  openTourPage
 };

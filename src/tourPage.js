@@ -1,13 +1,13 @@
 import { getPreferredLanguage, getVisitedPlanets, STORAGE_KEYS } from './storage.js';
-import { invalidateLocalizationCache, loadLocalization } from './i18n.js';
-import { track } from './telemetry.js';
+import { applyTranslations, invalidateLocalizationCache, loadLocalization } from './i18n.js';
+import { PLANET_RULES, localizedPlanetName } from './planets.js';
+import { installErrorReporting, track, trackBeforeLeaving, wakeWorker } from './telemetry.js';
 import {
   cyclePlanetIndex,
   getOptionsPageUrl,
   getPlanetBackgroundClass,
   getTourPlanet,
-  isPlanetVisited,
-  PLANET_RULES
+  isPlanetVisited
 } from './tour.js';
 
 let currentLocalization = null;
@@ -16,7 +16,11 @@ let tourTimeOfDay = 'day';
 let tourTrackedOpen = false;
 let languageStorageAttached = false;
 let tourSessionReported = false;
+let keepAwakeTimer = null;
 const tourPlanetsViewed = new Set();
+
+// under the 30 seconds of idleness after which the browser stops the background worker
+const KEEP_AWAKE_MS = 20000;
 
 const SHOULD_INIT = !(typeof globalThis !== 'undefined' && globalThis.__SWW_SKIP_INIT__ === true);
 
@@ -29,6 +33,7 @@ if (SHOULD_INIT && typeof document !== 'undefined') {
 }
 
 async function initialize() {
+  installErrorReporting('tour');
   attachTourControls();
   attachKeyboardNavigation();
   attachCloseHandler();
@@ -38,9 +43,16 @@ async function initialize() {
   if (!tourTrackedOpen) {
     track('tour_opened');
     tourTrackedOpen = true;
-    // pagehide is best effort, but the SDK persists its queue, so a summary lost
-    // at close is recovered on the next page load
-    window.addEventListener('pagehide', reportTourSession);
+    // The first hide ends the session. Unlike pagehide it also fires on a tab switch, while
+    // the page is still alive to deliver the message, and a hidden tab may be discarded
+    // without any further event. A visitor who comes back is not counted again, so worlds
+    // seen after that are left out.
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        reportTourSession();
+      }
+    });
+    keepWorkerAwake();
   }
 
   renderTourPlanet({ trackView: true });
@@ -48,51 +60,8 @@ async function initialize() {
 
 async function refreshLocalization(language) {
   currentLocalization = await loadLocalization(language);
-  applyTranslations(currentLocalization);
+  applyTranslations(currentLocalization, { titleKey: 'popup_tour_title' });
   renderTourPlanet();
-}
-
-function documentLangForLanguage(language) {
-  if (language === 'zh') {
-    return 'zh-TW';
-  }
-  return language || 'en';
-}
-
-function applyTranslations(localization) {
-  if (!localization) {
-    return;
-  }
-
-  if (typeof document !== 'undefined' && document.documentElement) {
-    document.documentElement.lang = documentLangForLanguage(localization.language);
-  }
-
-  document.querySelectorAll('[data-i18n]').forEach((element) => {
-    const key = element.getAttribute('data-i18n');
-    if (!key) {
-      return;
-    }
-
-    element.textContent = localization.getMessage(key) || '';
-  });
-
-  document.querySelectorAll('[data-i18n-aria-label]').forEach((element) => {
-    const key = element.getAttribute('data-i18n-aria-label');
-    if (!key) {
-      return;
-    }
-
-    const message = localization.getMessage(key) || '';
-    if (message) {
-      element.setAttribute('aria-label', message);
-    }
-  });
-
-  const title = localization.getMessage('popup_tour_title');
-  if (title) {
-    document.title = title;
-  }
 }
 
 function attachLanguageStorageListener() {
@@ -112,37 +81,16 @@ function attachLanguageStorageListener() {
   });
 }
 
+function stepPlanet(delta) {
+  tourPlanetIndex = cyclePlanetIndex(tourPlanetIndex, delta);
+  renderTourPlanet({ trackView: true });
+}
+
 function attachTourControls() {
-  const prevButton = document.getElementById('tourPrev');
-  const nextButton = document.getElementById('tourNext');
-  const dayButton = document.getElementById('tourDay');
-  const nightButton = document.getElementById('tourNight');
-
-  if (prevButton) {
-    prevButton.addEventListener('click', () => {
-      tourPlanetIndex = cyclePlanetIndex(tourPlanetIndex, -1, PLANET_RULES.length);
-      renderTourPlanet({ trackView: true });
-    });
-  }
-
-  if (nextButton) {
-    nextButton.addEventListener('click', () => {
-      tourPlanetIndex = cyclePlanetIndex(tourPlanetIndex, 1, PLANET_RULES.length);
-      renderTourPlanet({ trackView: true });
-    });
-  }
-
-  if (dayButton) {
-    dayButton.addEventListener('click', () => {
-      setTourTimeOfDay('day');
-    });
-  }
-
-  if (nightButton) {
-    nightButton.addEventListener('click', () => {
-      setTourTimeOfDay('night');
-    });
-  }
+  document.getElementById('tourPrev')?.addEventListener('click', () => stepPlanet(-1));
+  document.getElementById('tourNext')?.addEventListener('click', () => stepPlanet(1));
+  document.getElementById('tourDay')?.addEventListener('click', () => setTourTimeOfDay('day'));
+  document.getElementById('tourNight')?.addEventListener('click', () => setTourTimeOfDay('night'));
 
   syncTimeOfDayButtons();
 }
@@ -152,38 +100,16 @@ function hasCommandModifier(event) {
   return Boolean(event.ctrlKey || event.metaKey || event.altKey);
 }
 
-function isArrowLeft(event) {
-  // Shift+Arrow is a text-selection gesture
-  if (hasCommandModifier(event) || event.shiftKey) {
-    return false;
-  }
-
-  return event.key === 'ArrowLeft' || event.code === 'ArrowLeft';
-}
-
-function isArrowRight(event) {
-  if (hasCommandModifier(event) || event.shiftKey) {
-    return false;
-  }
-
-  return event.key === 'ArrowRight' || event.code === 'ArrowRight';
+// Shift+Arrow is a text-selection gesture
+function isArrowKey(event, name) {
+  return !hasCommandModifier(event) && !event.shiftKey
+    && (event.key === name || event.code === name);
 }
 
 // Shift is fine here: Shift+D (and Caps Lock) still reads as "d"
-function isDayKey(event) {
-  if (hasCommandModifier(event)) {
-    return false;
-  }
-
-  return event.key === 'd' || event.key === 'D' || event.code === 'KeyD';
-}
-
-function isNightKey(event) {
-  if (hasCommandModifier(event)) {
-    return false;
-  }
-
-  return event.key === 'n' || event.key === 'N' || event.code === 'KeyN';
+function isLetterKey(event, letter) {
+  return !hasCommandModifier(event)
+    && (event.key?.toLowerCase() === letter || event.code === `Key${letter.toUpperCase()}`);
 }
 
 function attachKeyboardNavigation() {
@@ -191,26 +117,15 @@ function attachKeyboardNavigation() {
   document.addEventListener(
     'keydown',
     (event) => {
-      if (isArrowLeft(event)) {
+      if (isArrowKey(event, 'ArrowLeft')) {
         event.preventDefault();
-        tourPlanetIndex = cyclePlanetIndex(tourPlanetIndex, -1, PLANET_RULES.length);
-        renderTourPlanet({ trackView: true });
-        return;
-      }
-
-      if (isArrowRight(event)) {
+        stepPlanet(-1);
+      } else if (isArrowKey(event, 'ArrowRight')) {
         event.preventDefault();
-        tourPlanetIndex = cyclePlanetIndex(tourPlanetIndex, 1, PLANET_RULES.length);
-        renderTourPlanet({ trackView: true });
-        return;
-      }
-
-      if (isDayKey(event)) {
+        stepPlanet(1);
+      } else if (isLetterKey(event, 'd')) {
         setTourTimeOfDay('day');
-        return;
-      }
-
-      if (isNightKey(event)) {
+      } else if (isLetterKey(event, 'n')) {
         setTourTimeOfDay('night');
       }
     },
@@ -219,16 +134,10 @@ function attachKeyboardNavigation() {
 }
 
 function syncTimeOfDayButtons() {
-  const dayButton = document.getElementById('tourDay');
-  const nightButton = document.getElementById('tourNight');
-
-  if (dayButton) {
-    dayButton.setAttribute('aria-pressed', tourTimeOfDay === 'day' ? 'true' : 'false');
-  }
-
-  if (nightButton) {
-    nightButton.setAttribute('aria-pressed', tourTimeOfDay === 'night' ? 'true' : 'false');
-  }
+  document.getElementById('tourDay')
+    ?.setAttribute('aria-pressed', String(tourTimeOfDay === 'day'));
+  document.getElementById('tourNight')
+    ?.setAttribute('aria-pressed', String(tourTimeOfDay === 'night'));
 }
 
 function setTourTimeOfDay(timeOfDay) {
@@ -255,13 +164,30 @@ function attachCloseHandler() {
   });
 }
 
+/**
+ * A message to a sleeping worker is dropped if this page closes before the worker has
+ * started, which is exactly when the summary is sent. So keep it up until then.
+ */
+function keepWorkerAwake() {
+  wakeWorker();
+  keepAwakeTimer = setInterval(wakeWorker, KEEP_AWAKE_MS);
+}
+
+function stopKeepingWorkerAwake() {
+  if (keepAwakeTimer !== null) {
+    clearInterval(keepAwakeTimer);
+    keepAwakeTimer = null;
+  }
+}
+
 function reportTourSession() {
   if (tourSessionReported || !tourPlanetsViewed.size) {
     return;
   }
 
   tourSessionReported = true;
-  track('tour_viewed', {
+  stopKeepingWorkerAwake();
+  trackBeforeLeaving('tour_viewed', {
     planetsViewed: tourPlanetsViewed.size,
     totalPlanets: PLANET_RULES.length,
     timeOfDay: tourTimeOfDay
@@ -299,7 +225,7 @@ function renderTourPlanet({ trackView = false } = {}) {
   }
 
   const localization = currentLocalization;
-  const name = localization?.getMessage(`planet_${planet.id}_name`) || planet.name;
+  const name = localizedPlanetName(planet, localization);
   const description = localization?.getMessage(`planet_${planet.id}_description`) || '';
 
   if (nameElement) {
@@ -338,20 +264,17 @@ function resetTourPageStateForTests() {
   tourTrackedOpen = false;
   languageStorageAttached = false;
   tourSessionReported = false;
+  stopKeepingWorkerAwake();
   tourPlanetsViewed.clear();
 }
 
 export {
-  applyTranslations,
-  attachCloseHandler,
   attachKeyboardNavigation,
   attachLanguageStorageListener,
   attachTourControls,
   closeTourPage,
-  documentLangForLanguage,
   initialize,
   refreshLocalization,
   renderTourPlanet,
-  resetTourPageStateForTests,
-  setTourTimeOfDay
+  resetTourPageStateForTests
 };

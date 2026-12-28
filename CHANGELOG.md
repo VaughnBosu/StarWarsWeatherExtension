@@ -145,3 +145,14 @@
 - reduced the size of the bundled artwork and hyperspace animation
 - improved error handling and reliability
 - weather data credit for OpenWeather in the FAQ
+
+# v2.6
+- when your location is blocked or cannot be found, the new tab now links straight to the city search in settings
+- removed the "unable to retrieve your location" pop-up
+- location lookups wait longer and retry once, so fewer new tabs fall back to the offline screen
+- new installs outside Fahrenheit regions now start in Celsius
+- fixes for onboarding, city search, and the offline screen
+- improved screen reader support in settings and onboarding
+- improved analytics reliability, and added setup and page error tracking
+- the uninstall survey is now a short page hosted by Moderok
+- tests now run on every pull request

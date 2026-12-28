@@ -8,6 +8,8 @@ import {
   teardownDom
 } from './testUtils.js';
 import { invalidateLocalizationCache } from '../i18n.js';
+import { Moderok } from '../vendor/moderok.js';
+import { resetTelemetryForTests } from '../telemetry.js';
 import { markPlanetVisited, setPreferredLanguage, STORAGE_KEYS } from '../storage.js';
 
 globalThis.__SWW_SKIP_INIT__ = true;
@@ -113,10 +115,168 @@ describe('tour page', () => {
     expect(document.getElementById('tourVisitedStamp').hidden).toBe(false);
     expect(document.getElementById('tourVisitedStamp').textContent).toBe('Kamino visited');
 
+    expect(document.getElementById('tourCounter').textContent).toBe('2 / 13');
+
     document.getElementById('tourNight').dispatchEvent(new Event('click'));
-    expect(document.getElementById('tourStage').className).toContain('kaminoNight');
+    expect(document.getElementById('tourStage').className).toBe('tour-stage kaminoNight');
     expect(document.getElementById('tourNight').getAttribute('aria-pressed')).toBe('true');
     expect(document.getElementById('tourDay').getAttribute('aria-pressed')).toBe('false');
+
+    document.getElementById('tourDay').dispatchEvent(new Event('click'));
+    expect(document.getElementById('tourStage').className).toBe('tour-stage kamino');
+    expect(document.getElementById('tourDay').getAttribute('aria-pressed')).toBe('true');
+
+    // back to an unvisited world: the stamp goes away again
+    document.getElementById('tourPrev').dispatchEvent(new Event('click'));
+    expect(document.getElementById('tourPlanetName').textContent).toBe('Hoth');
+    expect(document.getElementById('tourPlanetDescription').textContent).toBe('Ice world');
+    expect(document.getElementById('tourVisitedStamp').hidden).toBe(true);
+    expect(document.getElementById('tourVisitedStamp').textContent).toBe('');
+
+    // and Prev from the first world wraps to the last
+    document.getElementById('tourPrev').dispatchEvent(new Event('click'));
+    expect(document.getElementById('tourCounter').textContent).toBe('13 / 13');
+    expect(document.getElementById('tourStage').dataset.planet).toBe('mustafar');
+  });
+
+  describe('session reporting', () => {
+    const realTrack = Moderok.track;
+    const realSetInterval = globalThis.setInterval;
+    const realClearInterval = globalThis.clearInterval;
+    const realNow = Date.now;
+    let pageEvents;
+    let sendMessage;
+
+    beforeEach(() => {
+      resetTelemetryForTests();
+      pageEvents = [];
+      Moderok.track = (name, properties) => pageEvents.push([name, properties]);
+      sendMessage = createSpy(() => Promise.resolve({ ok: true }));
+      globalThis.chrome = { runtime: { sendMessage } };
+      globalThis.fetch = createFetchMock([{ json: {} }]);
+    });
+
+    afterEach(() => {
+      Moderok.track = realTrack;
+      globalThis.setInterval = realSetInterval;
+      globalThis.clearInterval = realClearInterval;
+      Date.now = realNow;
+      tourPage.resetTourPageStateForTests();
+    });
+
+    const workerEvents = () => sendMessage.calls
+      .map(([message]) => message)
+      .filter(({ type }) => type === 'track-event')
+      .map(({ name, properties }) => [name, properties]);
+
+    const setVisibility = (state) => {
+      Object.defineProperty(document, 'visibilityState', { value: state, configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+
+    const press = (id) => document.getElementById(id).dispatchEvent(new Event('click', { cancelable: true }));
+
+    test('leaving reports how much was seen, through the worker', async () => {
+      await tourPage.initialize();
+      press('tourNext');
+      press('tourNext');
+      press('tourPrev');
+      press('tourNight');
+      expect(workerEvents()).toEqual([]);
+
+      setVisibility('hidden');
+      await Promise.resolve();
+
+      expect(workerEvents()).toEqual([
+        ['tour_viewed', { planetsViewed: 3, totalPlanets: 13, timeOfDay: 'night' }]
+      ]);
+      // the page's own SDK must not send a second copy
+      expect(pageEvents).toEqual([['tour_opened', undefined]]);
+    });
+
+    test('switching tabs, coming back and then leaving is still one session', async () => {
+      await tourPage.initialize();
+      setVisibility('hidden');
+      setVisibility('visible');
+      press('tourNext');
+      press('tourClose');
+      setVisibility('hidden');
+
+      expect(workerEvents().map(([name]) => name)).toEqual(['tour_viewed']);
+    });
+
+    test('becoming visible does not end the session', async () => {
+      await tourPage.initialize();
+      setVisibility('visible');
+      expect(workerEvents()).toEqual([]);
+    });
+
+    test('the summary is sent from the page when there is no worker', async () => {
+      delete globalThis.chrome;
+      await tourPage.initialize();
+      setVisibility('hidden');
+      expect(pageEvents.map(([name]) => name)).toEqual(['tour_opened', 'tour_viewed']);
+    });
+
+    test('the worker is kept awake until the summary is sent', async () => {
+      const timers = new Map();
+      globalThis.setInterval = (callback, ms) => {
+        timers.set('ping', { callback, ms });
+        return 'ping';
+      };
+      globalThis.clearInterval = (id) => timers.delete(id);
+
+      await tourPage.initialize();
+      const wakes = () => sendMessage.calls.filter(([message]) => message.type === 'wake').length;
+      expect(wakes()).toBe(1);
+      const { callback, ms } = timers.get('ping');
+      const later = realNow() + ms;
+      Date.now = () => later;
+      callback();
+      expect(wakes()).toBe(2);
+      // an idle worker is stopped after 30 seconds
+      expect(ms).toBeLessThan(30000);
+
+      setVisibility('hidden');
+      expect(timers.size).toBe(0);
+    });
+
+    test('the Back control hands the session over before closing, falling back to settings', async () => {
+      const realSetTimeout = globalThis.window.setTimeout;
+      let sentBeforeClose = null;
+      const closeSpy = createSpy(() => { sentBeforeClose = workerEvents().map(([name]) => name); });
+      globalThis.window.close = closeSpy;
+      let fallback = null;
+      globalThis.window.setTimeout = (callback) => { fallback = callback; };
+
+      try {
+        await tourPage.initialize();
+        const locationSpy = { href: '' };
+        Object.defineProperty(globalThis.window, 'location', { value: locationSpy, writable: true, configurable: true });
+        const click = new Event('click', { cancelable: true });
+        document.getElementById('tourClose').dispatchEvent(click);
+        expect(click.defaultPrevented).toBe(true);
+
+        expect(sentBeforeClose).toEqual(['tour_viewed']);
+        expect(closeSpy.calls.length).toBe(1);
+        // tabs opened from the popup cannot close themselves
+        fallback();
+        expect(locationSpy.href).toBe('chrome-extension://test/public/options.html');
+      } finally {
+        globalThis.window.setTimeout = realSetTimeout;
+      }
+    });
+
+    test('uncaught errors are reported under the tour page name', async () => {
+      await tourPage.initialize();
+      const event = new Event('unhandledrejection');
+      event.reason = new TypeError('secret');
+      event.reason.stack = '';
+      window.dispatchEvent(event);
+      expect(pageEvents.filter(([name]) => name === 'page_error')).toEqual([
+        ['page_error', { page: 'tour', kind: 'unhandledrejection', errorName: 'TypeError', source: '' }]
+      ]);
+    });
   });
 
   test('arrow left and right keys cycle planets via key and code', async () => {
@@ -225,7 +385,6 @@ describe('tour page', () => {
     await tourPage.refreshLocalization('zh');
 
     expect(document.documentElement.lang).toBe('zh-TW');
-    expect(tourPage.documentLangForLanguage('zh')).toBe('zh-TW');
     expect(document.getElementById('tourPlanetName').textContent).toBe('霍斯');
     expect(document.getElementById('tourPlanetDescription').textContent).toContain('冰雪覆蓋');
     expect(document.getElementById('tourClose').getAttribute('aria-label')).toBe('返回');
@@ -234,7 +393,7 @@ describe('tour page', () => {
     );
   });
 
-  test('storage language change invalidates cache and refreshes localization', async () => {
+  test('a language change in another tab re-translates the tour; other settings do not', async () => {
     globalThis.fetch = createFetchMock([
       {
         json: {
@@ -287,6 +446,14 @@ describe('tour page', () => {
       'Hora del día'
     );
     expect(document.getElementById('tourClose').getAttribute('aria-label')).toBe('Atrás');
+    expect(document.title).toBe('Recorrido por la galaxia');
+
+    const fetchesSoFar = globalThis.fetch.calls.length;
+    const unitEvent = new Event('storage');
+    Object.defineProperty(unitEvent, 'key', { value: STORAGE_KEYS.unit });
+    window.dispatchEvent(unitEvent);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(globalThis.fetch.calls.length).toBe(fetchesSoFar);
   });
 
   test('closeTourPage attempts to close the tab', () => {

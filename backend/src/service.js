@@ -25,21 +25,16 @@ function success(body, { maxAge = 0, stale = false } = {}) {
   };
 }
 
-function unavailable(retryAfter = 30) {
+function refusal(statusCode, code, retryAfter) {
   return {
-    statusCode: 503,
-    body: { code: 'temporarily_unavailable' },
+    statusCode,
+    body: { code },
     headers: { 'Cache-Control': 'private, no-store', 'Retry-After': String(retryAfter) }
   };
 }
 
-function rateLimited(retryAfter = 60) {
-  return {
-    statusCode: 429,
-    body: { code: 'rate_limited' },
-    headers: { 'Cache-Control': 'private, no-store', 'Retry-After': String(retryAfter) }
-  };
-}
+const unavailable = (retryAfter) => refusal(503, 'temporarily_unavailable', retryAfter);
+const rateLimited = (retryAfter) => refusal(429, 'rate_limited', retryAfter);
 
 function clientFingerprint(clientIp, pepper, windowStart) {
   if (typeof clientIp !== 'string' || !clientIp || !pepper || !Number.isSafeInteger(windowStart)) {
@@ -242,48 +237,37 @@ export function createWeatherService({
         return degrade('stale-client-identity-error', unavailable(5));
       }
 
-      let clientReservation;
-      try {
-        clientReservation = await store.reserveClientUpstream({
-          fingerprint,
-          limit: config.clientUpstreamLimit,
-          windowSeconds: config.clientUpstreamWindowSeconds,
-          nowEpochSeconds
-        });
-      } catch {
-        metrics.add('ClientRateStoreError');
-        return degrade('stale-client-rate-error', unavailable(5));
-      }
-
-      if (!clientReservation.allowed) {
-        metrics.add('ClientUpstreamRateRefused');
-        return degrade('stale-client-rate-limit', rateLimited(clientReservation.retryAfterSeconds));
-      }
-      metrics.add('ClientUpstreamReservation');
-
-      if (config.clientUpstreamDailyLimit > 0) {
-        const dailyFingerprint = clientFingerprint(
-          requestContext.clientIp,
-          config.clientRatePepper,
-          clientWindowStart(nowEpochSeconds, DAY_SECONDS)
-        );
-        let dailyReservation;
+      // The short window runs first, then the UTC-day window when it is enabled.
+      const windows = [
+        { windowSeconds: config.clientUpstreamWindowSeconds, limit: config.clientUpstreamLimit, fingerprint },
+        ...(config.clientUpstreamDailyLimit > 0 ? [{
+          windowSeconds: DAY_SECONDS,
+          limit: config.clientUpstreamDailyLimit,
+          fingerprint: clientFingerprint(
+            requestContext.clientIp,
+            config.clientRatePepper,
+            clientWindowStart(nowEpochSeconds, DAY_SECONDS)
+          ),
+          daily: true
+        }] : [])
+      ];
+      for (const { daily = false, ...window } of windows) {
+        let clientReservation;
         try {
-          dailyReservation = await store.reserveClientUpstream({
-            fingerprint: dailyFingerprint,
-            limit: config.clientUpstreamDailyLimit,
-            windowSeconds: DAY_SECONDS,
-            nowEpochSeconds
-          });
+          clientReservation = await store.reserveClientUpstream({ ...window, nowEpochSeconds });
         } catch {
           metrics.add('ClientRateStoreError');
           return degrade('stale-client-rate-error', unavailable(5));
         }
-        if (!dailyReservation.allowed) {
+        if (!clientReservation.allowed) {
           metrics.add('ClientUpstreamRateRefused');
-          metrics.add('ClientUpstreamDailyRefused');
-          return degrade('stale-client-rate-limit', rateLimited(Math.min(3600, dailyReservation.retryAfterSeconds)));
+          if (daily) metrics.add('ClientUpstreamDailyRefused');
+          // A daily refusal is capped so the client re-checks within the hour.
+          return degrade('stale-client-rate-limit', rateLimited(daily
+            ? Math.min(3600, clientReservation.retryAfterSeconds)
+            : clientReservation.retryAfterSeconds));
         }
+        if (!daily) metrics.add('ClientUpstreamReservation');
       }
     }
 
@@ -307,8 +291,8 @@ export function createWeatherService({
         month: 'QuotaMonthDenied'
       }[reservation.deniedWindow] ?? 'QuotaUnknownDenied';
       metrics.add(metric);
-      return degrade('stale-quota-limit', unavailable(reservation.retryAfterSeconds
-        ?? (reservation.deniedWindow === 'rate' ? 2 : 300)));
+      // Day and month refusals carry no retry time; five minutes keeps clients checking.
+      return degrade('stale-quota-limit', unavailable(reservation.retryAfterSeconds ?? 300));
     }
 
     metrics.add('QuotaReservation');
@@ -325,11 +309,12 @@ export function createWeatherService({
         const cooldownStartedAt = Math.floor(now() / 1000);
         providerBlockedUntil = Math.max(providerBlockedUntil, cooldownStartedAt + config.providerCooldownSeconds);
         try {
-          await store.startProviderCooldown({
+          // false when another container already opened this cooldown
+          const started = await store.startProviderCooldown({
             nowEpochSeconds: cooldownStartedAt,
             cooldownSeconds: config.providerCooldownSeconds
           });
-          metrics.add('ProviderCooldownStarted');
+          if (started) metrics.add('ProviderCooldownStarted');
         } catch {
           metrics.add('ProviderCooldownWriteError');
         }

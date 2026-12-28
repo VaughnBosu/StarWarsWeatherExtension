@@ -11,8 +11,16 @@ export const baseConfig = Object.freeze({
   clientUpstreamLimit: 0,
   clientUpstreamWindowSeconds: 300,
   clientUpstreamDailyLimit: 0,
-  clientRatePepper: null,
-  namespace: 'Test/Backend'
+  clientRatePepper: null
+});
+
+/** baseConfig with the per-address limiter switched on. */
+export const limiterConfig = (overrides = {}) => ({
+  ...baseConfig,
+  clientUpstreamLimit: 60,
+  clientUpstreamWindowSeconds: 300,
+  clientRatePepper: '0123456789abcdef0123456789abcdef',
+  ...overrides
 });
 
 export class MetricCollector {
@@ -62,7 +70,7 @@ export class MemoryStore {
   async startProviderCooldown(input) {
     this.calls.push(['cooldown', input]);
     if (this.cooldownError) throw this.cooldownError;
-    return true;
+    return this.cooldownResult ?? true;
   }
 
   async putCache(input) {

@@ -1,6 +1,7 @@
 import { HttpError } from './errors.js';
 import {
   REVERSE_COORDINATE_PRECISION,
+  roundCoordinate,
   WEATHER_COORDINATE_PRECISION
 } from './coordinates.js';
 
@@ -49,9 +50,7 @@ function coordinate(raw, min, max, precision) {
   if (!Number.isFinite(value) || value < min || value > max) {
     throw new HttpError(400, 'invalid_coordinates');
   }
-  const factor = 10 ** precision;
-  const rounded = Math.round((value + Number.EPSILON) * factor) / factor;
-  return Object.is(rounded, -0) ? 0 : rounded;
+  return roundCoordinate(value, precision);
 }
 
 function parseCoordinates(parameters, precision) {
@@ -80,19 +79,19 @@ function parseSearch(parameters) {
   return { query: original, normalizedQuery: original.toLocaleLowerCase('und'), limit };
 }
 
+/** Reads the HTTP API payload format 2.0 event, the only one the stack configures. */
 export function parseRequest(event) {
-  const method = event?.requestContext?.http?.method ?? event?.httpMethod ?? '';
-  const path = event?.rawPath ?? event?.path ?? '';
-  const route = ROUTES[path] ?? 'Unknown';
+  const method = event?.requestContext?.http?.method ?? '';
+  const route = routeName(event);
 
   if (method === 'OPTIONS') {
-    if (!ROUTES[path]) throw new HttpError(404, 'not_found');
-    return { method, route, path, kind: 'preflight' };
+    if (route === 'Unknown') throw new HttpError(404, 'not_found');
+    return { route, kind: 'preflight' };
   }
   if (method !== 'GET') {
     throw new HttpError(405, 'method_not_allowed', { headers: { Allow: 'GET, OPTIONS' } });
   }
-  if (!ROUTES[path]) throw new HttpError(404, 'not_found');
+  if (route === 'Unknown') throw new HttpError(404, 'not_found');
 
   const parameters = singleParameters(event?.rawQueryString ?? '');
   if (route === 'Weather' || route === 'Reverse') {
@@ -100,13 +99,13 @@ export function parseRequest(event) {
     const precision = route === 'Weather'
       ? WEATHER_COORDINATE_PRECISION
       : REVERSE_COORDINATE_PRECISION;
-    return { method, route, path, kind: route.toLowerCase(), ...parseCoordinates(parameters, precision) };
+    return { route, kind: route.toLowerCase(), ...parseCoordinates(parameters, precision) };
   }
 
   requireOnly(parameters, ['q'], ['limit']);
-  return { method, route, path, kind: 'search', ...parseSearch(parameters) };
+  return { route, kind: 'search', ...parseSearch(parameters) };
 }
 
 export function routeName(event) {
-  return ROUTES[event?.rawPath ?? event?.path ?? ''] ?? 'Unknown';
+  return ROUTES[event?.rawPath ?? ''] ?? 'Unknown';
 }

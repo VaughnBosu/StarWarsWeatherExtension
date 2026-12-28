@@ -1,13 +1,12 @@
 {
   "name": "starwarsweather",
-  "version": "1.0.0",
-  "description": "Open a new tab page display a star wars background based on the weather! This extension is for Firefox and Chrome",
-  "main": "index.js",
+  "version": "2.6.0",
+  "private": true,
+  "description": "A new tab page that matches your local weather to a Star Wars planet. For Chrome and Firefox.",
   "scripts": {
     "test": "bun test",
-    "dev": "bun run --watch src/app.js",
-    "lint": "bun run lint:check",
-    "format": "bun run format:check"
+    "test:extension": "bun test src",
+    "test:backend": "bun test backend/tests"
   },
   "repository": {
     "type": "git",

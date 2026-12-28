@@ -5,9 +5,6 @@
   "extensionDescription": {
     "message": "Open a new tab page display a Star Wars background based on the weather!"
   },
-  "loading_weather": {
-    "message": "Loading weather..."
-  },
   "error_weather_unavailable": {
     "message": "Unable to retrieve weather data right now."
   },
@@ -16,9 +13,6 @@
   },
   "offline_random_planet": {
     "message": "Sensors offline — signal lost. Displaying a random sector."
-  },
-  "alert_geolocation_error": {
-    "message": "Unable to retrieve your location. Please enable location services for this extension. Check the FAQ for more information."
   },
   "center_heading_prefix": {
     "message": "IT'S LIKE"
@@ -209,48 +203,6 @@
   "popup_settings_kicker": {
     "message": "Preferences"
   },
-  "popup_github_cta": {
-    "message": "GitHub"
-  },
-  "popup_card_github_desc": {
-    "message": "@vaughnbosu"
-  },
-  "popup_card_rate_title": {
-    "message": "Leave a rating"
-  },
-  "popup_card_rate_desc": {
-    "message": "Chrome Web Store"
-  },
-  "popup_card_source_title": {
-    "message": "Source code"
-  },
-  "popup_card_source_desc": {
-    "message": "StarWarsWeatherExtension"
-  },
-  "popup_card_bug_title": {
-    "message": "Report a bug"
-  },
-  "popup_card_bug_desc": {
-    "message": "Open a GitHub issue"
-  },
-  "popup_card_faq_title": {
-    "message": "FAQ"
-  },
-  "popup_card_faq_desc": {
-    "message": "Common questions"
-  },
-  "popup_card_survey_title": {
-    "message": "Survey"
-  },
-  "popup_card_survey_desc": {
-    "message": "Share quick feedback"
-  },
-  "popup_card_coffee_title": {
-    "message": "Buy me a coffee"
-  },
-  "popup_card_coffee_desc": {
-    "message": "Support the project"
-  },
   "popup_subtitle": {
     "message": "Tune the new tab to your taste — units, language, location, and chrome."
   },
@@ -271,9 +223,6 @@
   },
   "popup_tour_title": {
     "message": "Tour the Galaxy"
-  },
-  "popup_tour_hint": {
-    "message": "Explore every world's day and night artwork in a full-screen tour."
   },
   "popup_tour_open": {
     "message": "Tour the Galaxy"
@@ -373,9 +322,6 @@
   },
   "onboarding_welcome_cta": {
     "message": "Get Started"
-  },
-  "onboarding_language_label": {
-    "message": "Language"
   },
   "onboarding_location_title": {
     "message": "How should we find your weather?"
@@ -643,5 +589,14 @@
   },
   "passport_stamp_requirement": {
     "message": "$1 requires: $2"
+  },
+  "location_blocked_label": {
+    "message": "Location is off"
+  },
+  "location_not_found_label": {
+    "message": "Couldn't find your location"
+  },
+  "location_blocked_choose_city": {
+    "message": "Choose your city"
   }
 }

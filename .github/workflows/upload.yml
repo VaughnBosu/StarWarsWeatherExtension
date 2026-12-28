@@ -30,21 +30,12 @@ jobs:
       - name: Install backend test dependencies
         run: bun install --cwd backend --frozen-lockfile
 
-      # Empty analytics key so test runs send no events.
+      # No MODEROK_APP_KEY here, so test runs send no analytics events. BACKEND_BASE_URL is
+      # the stack's ApiBaseUrl output; the script fails the build when it is missing.
       - name: Create test env.js
         env:
-          # The stack's ApiBaseUrl output. No fallback: a missing value fails the build.
           BACKEND_BASE_URL: ${{ vars.BACKEND_BASE_URL }}
-        run: |
-          test -n "${BACKEND_BASE_URL}" || { echo "BACKEND_BASE_URL repository variable is required"; exit 1; }
-          cat > src/env.js <<EOF
-          // Generated during packaging. Do not commit this file.
-          const BACKEND_BASE_URL = "${BACKEND_BASE_URL}";
-          const MODEROK_APP_KEY = "";
-          globalThis.BACKEND_BASE_URL = BACKEND_BASE_URL;
-          globalThis.MODEROK_APP_KEY = MODEROK_APP_KEY;
-          export { BACKEND_BASE_URL, MODEROK_APP_KEY };
-          EOF
+        run: .github/scripts/write-env.sh
 
       # after env.js: background.js imports it, so the tests need it on disk
       - name: Run tests
@@ -54,15 +45,7 @@ jobs:
         env:
           BACKEND_BASE_URL: ${{ vars.BACKEND_BASE_URL }}
           MODEROK_APP_KEY: ${{ secrets.MODEROK_APP_KEY }}
-        run: |
-          cat > src/env.js <<EOF
-          // Generated during packaging. Do not commit this file.
-          const BACKEND_BASE_URL = "${BACKEND_BASE_URL}";
-          const MODEROK_APP_KEY = "${MODEROK_APP_KEY}";
-          globalThis.BACKEND_BASE_URL = BACKEND_BASE_URL;
-          globalThis.MODEROK_APP_KEY = MODEROK_APP_KEY;
-          export { BACKEND_BASE_URL, MODEROK_APP_KEY };
-          EOF
+        run: .github/scripts/write-env.sh
 
       - name: Build extension package
         run: |
@@ -90,6 +73,7 @@ jobs:
           CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
           CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
           CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
+          EXTENSION_ID: ${{ vars.EXTENSION_ID }}
         run: |
-          cws upload dist -e ${{ vars.EXTENSION_ID }}
-          cws publish --staged -e ${{ vars.EXTENSION_ID }}
+          cws upload dist -e "${EXTENSION_ID}"
+          cws publish --staged -e "${EXTENSION_ID}"

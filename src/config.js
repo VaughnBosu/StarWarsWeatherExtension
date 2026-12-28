@@ -1,11 +1,26 @@
 /** Abort a backend request before a stalled connection strands a new-tab render. */
 export const BACKEND_REQUEST_TIMEOUT_MS = 8000;
 
+/**
+ * First attempt on a render with nothing cached. A 5s timeout failed often enough that
+ * a second attempt was usually what succeeded, so it waits longer and accepts an
+ * hour-old fix; refineAutomaticWeather replaces an old fix once weather is showing.
+ */
 export const GEOLOCATION_OPTIONS = Object.freeze({
   enableHighAccuracy: false,
-  timeout: 5000,
-  maximumAge: 600000
+  timeout: 10000,
+  maximumAge: 60 * 60 * 1000
 });
+
+/** Second attempt after a timeout or unavailable fix: any position the browser still holds. */
+export const GEOLOCATION_RETRY_OPTIONS = Object.freeze({
+  enableHighAccuracy: false,
+  timeout: 5000,
+  maximumAge: Infinity
+});
+
+/** Geolocation error code for a block by the browser, OS or policy. A retry cannot succeed. */
+export const GEOLOCATION_PERMISSION_DENIED = 1;
 
 export const GEOLOCATION_POSITION_MAX_AGE_MS = 2 * 60 * 1000;
 
@@ -16,7 +31,7 @@ export const GEOLOCATION_POSITION_MAX_AGE_MS = 2 * 60 * 1000;
  */
 export const BACKGROUND_GEOLOCATION_OPTIONS = Object.freeze({
   enableHighAccuracy: false,
-  timeout: 5000,
+  timeout: 15000,
   maximumAge: GEOLOCATION_POSITION_MAX_AGE_MS
 });
 
@@ -76,7 +91,8 @@ export const HYPERSPACE_MIN_MS = 3000;
 
 export const DEGREE_SYMBOL = '\u00B0';
 
-export const MAX_SHORTCUTS = 8;
+/** One row: seven 64px tiles with 16px gaps is the most that fits the 560px row. */
+export const MAX_SHORTCUTS = 7;
 export const SHORTCUT_ROW_MAX_WIDTH = 560;
 export const SHORTCUT_TILE_WIDTH = 64;
 export const SHORTCUT_GAP = 16;

@@ -245,6 +245,38 @@ p{
     opacity: 0.8;
 }
 
+/* "Choose your city" reads as part of the location line; same underline idiom as .temp-toggle,
+   but visible at rest because it is the only way out for a blocked location */
+.locationLabel__action {
+    appearance: none;
+    /* taller hit area without moving the line */
+    padding: 5px 0;
+    margin: -5px 0;
+    border: none;
+    background: none;
+    color: inherit;
+    font: inherit;
+    letter-spacing: inherit;
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-decoration-color: rgba(255, 255, 255, 0.7);
+    text-underline-offset: 3px;
+    cursor: pointer;
+    transition: opacity 0.15s ease, text-decoration-color 0.15s ease;
+}
+
+.locationLabel__action:hover {
+    text-decoration-color: currentColor;
+}
+
+/* matches the explore menu's keyboard ring */
+.locationLabel__action:focus-visible {
+    outline: 2px solid #e6c35c;
+    outline-offset: 3px;
+    border-radius: 2px;
+    text-decoration-color: currentColor;
+}
+
 .center-group {
     position: absolute;
     top: 50%;

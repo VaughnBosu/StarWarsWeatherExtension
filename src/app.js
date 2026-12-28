@@ -1,13 +1,9 @@
 import {
-  clearGeolocationAlerted,
   clearWeatherCache,
   getManualLocation,
   getPreferredLanguage,
   getPreferredUnit,
   getVisitedPlanets,
-  hasShownGeolocationError,
-  isOnboardingComplete,
-  markGeolocationAlerted,
   markPlanetVisited,
   clearBackendRetryAt,
   readBackendRetryAt,
@@ -20,15 +16,22 @@ import {
   writeWeatherCache
 } from './storage.js';
 import { loadLocalization } from './i18n.js';
-import { stateToAbbreviation } from './geo.js';
-import { PLANET_RULES, DEFAULT_PLANET_RULE, explainMatch } from './planets.js';
+import { formatDisplayName } from './geo.js';
+import {
+  PLANET_RULES,
+  DEFAULT_PLANET_RULE,
+  explainMatch,
+  localizedPlanetName
+} from './planets.js';
+import { fahrenheitToCelsius, formatTemperatureLabel } from './temperature.js';
 import {
   BACKEND_BACKOFF_DEFAULT_MS,
   BACKEND_BACKOFF_MAX_MS,
   BACKEND_BACKOFF_MIN_MS,
   BACKGROUND_GEOLOCATION_OPTIONS,
   GEOLOCATION_OPTIONS,
-  DEGREE_SYMBOL,
+  GEOLOCATION_PERMISSION_DENIED,
+  GEOLOCATION_RETRY_OPTIONS,
   GEOLOCATION_POSITION_MAX_AGE_MS,
   GEOLOCATION_REFINEMENT_COOLDOWN_MS,
   GEOLOCATION_REFINEMENT_THRESHOLD_METERS,
@@ -45,13 +48,17 @@ import {
   getWeather
 } from './backend-client.js';
 import {
+  installErrorReporting,
   recordError,
+  recordLocationRetry,
   recordTabOpen,
   recordTabOutcome,
   recordWeatherCall,
-  track
+  track,
+  trackBeforeLeaving
 } from './telemetry.js';
 import { initPassport, updatePassportUi } from './passport.js';
+import { openSettingsPage } from './tour.js';
 import { fetchLocationDetails } from './location-details.js';
 
 const DEBUG = globalThis.SWW_DEBUG === true;
@@ -61,6 +68,9 @@ const SHOULD_INIT = !(typeof globalThis !== 'undefined' && globalThis.__SWW_SKIP
 
 let currentViewModel = null;
 let currentLocalization = null;
+
+/** Marks the random planet shown when there is no reading at all, live or saved. */
+const RANDOM_FALLBACK_LOCATION_KEY = 'offline';
 
 const HYPERSPACE_VIDEO_PATH = '/public/assets/hyperspace.mp4';
 
@@ -311,15 +321,15 @@ function persistSuccessfulWeather(viewModel, localization = currentLocalization)
     const marked = Boolean(viewModel.planetId)
       && safeStorageWrite('visited planets', () => markPlanetVisited(viewModel.planetId));
 
-    if (marked && isNewStamp && localization) {
-      updatePassportUi(localization);
-    }
-
     safeStorageWrite('weather cache', () => writeWeatherCache(viewModel));
     // Only the live cache carries the cell; the last-known fallback omits location metadata.
     const { weatherLocation, ...lastKnownViewModel } = viewModel;
     safeStorageWrite('last known weather', () => writeLastKnownWeather(lastKnownViewModel));
-    safeStorageWrite('geolocation alert flag', () => clearGeolocationAlerted());
+
+    // Last, so a passport redraw that throws cannot skip the cache writes above.
+    if (marked && isNewStamp && localization) {
+      updatePassportUi(localization);
+    }
   } catch (error) {
     console.warn('Unable to persist the successful weather load', error);
   }
@@ -329,16 +339,34 @@ function persistSuccessfulWeather(viewModel, localization = currentLocalization)
  * Only a real new-tab render feeds the rollup. The settings listener, unit toggle and
  * online retry all re-enter refreshWeather(); counting them inflates `tabs`.
  */
-function recordRenderOutcome(isNewTab, outcome, details) {
-  if (isNewTab) {
-    recordTabOutcome(outcome, details);
+function recordRenderOutcome(isNewTab, outcome, viewModel = null) {
+  if (!isNewTab) {
+    return;
   }
+
+  recordTabOutcome(outcome, viewModel ? {
+    planetId: viewModel.planetId,
+    planet: viewModel.planetName,
+    timeOfDay: viewModel.timeOfDay
+  } : undefined);
+}
+
+function headingParts(localization, stored = {}) {
+  return {
+    headingPrefix: localization.getMessage('center_heading_prefix') || stored.headingPrefix || "IT'S LIKE",
+    headingSuffix: localization.getMessage('center_heading_suffix') || stored.headingSuffix || 'OUTSIDE'
+  };
+}
+
+/** Error code for telemetry: the HTTP status when there is one, else the error's own code. */
+function errorCodeOf(error) {
+  return String(error?.status ?? error?.code ?? 'unknown');
 }
 
 function buildOfflineRandomViewModel(localization, language, unit) {
   const rule = PLANET_RULES[Math.floor(Math.random() * PLANET_RULES.length)] ?? DEFAULT_PLANET_RULE;
   const timeOfDay = resolveTimeOfDay(new Date(), localization);
-  const planetName = localization.getMessage(`planet_${rule.id}_name`) || rule.name;
+  const planetName = localizedPlanetName(rule, localization);
   const description = localization.getMessage(`planet_${rule.id}_description`) || '';
   const offlineMessage = localization.getMessage('offline_random_planet')
     || 'Sensors offline — signal lost. Displaying a random sector.';
@@ -347,14 +375,13 @@ function buildOfflineRandomViewModel(localization, language, unit) {
     planetId: rule.id,
     planetClass: selectBackground(rule, timeOfDay.id, timeOfDay.isDaytime),
     planetName,
-    headingPrefix: localization.getMessage('center_heading_prefix') || "IT'S LIKE",
-    headingSuffix: localization.getMessage('center_heading_suffix') || 'OUTSIDE',
+    ...headingParts(localization),
     message: offlineMessage,
     description,
     lastUpdated: null,
-    lastUpdatedLabel: localization.getMessage('offline_signal_lost', [planetName])
-      || `Sensors offline — last known: ${planetName}`,
-    locationKey: 'offline',
+    // Not "last known": this planet was never a reading, and the message already says offline.
+    lastUpdatedLabel: localization.getMessage('last_updated_placeholder') || 'Last Updated: --',
+    locationKey: RANDOM_FALLBACK_LOCATION_KEY,
     locationName: null,
     language,
     unit,
@@ -379,9 +406,11 @@ function rehydrateLastKnownViewModel(stored, localization, language, unit) {
   let description = stored.description;
   let message = stored.message;
   let planetClass = stored.planetClass;
+  const signalLostLabel = (name) => localization.getMessage('offline_signal_lost', [name])
+    || `Sensors offline — last known: ${name}`;
 
   if (rule) {
-    planetName = localization.getMessage(`planet_${rule.id}_name`) || rule.name || stored.planetName;
+    planetName = localizedPlanetName(rule, localization) || stored.planetName;
     description = localization.getMessage(`planet_${rule.id}_description`) || stored.description || '';
     planetClass = selectBackground(rule, timeOfDay.id, timeOfDay.isDaytime);
 
@@ -399,9 +428,7 @@ function rehydrateLastKnownViewModel(stored, localization, language, unit) {
         tempC: stored.tempC,
         unit,
         timeOfDayLabel: timeOfDay.label
-      }, localization)
-        || localization.getMessage('offline_signal_lost', [planetName])
-        || `Sensors offline — last known: ${planetName}`;
+      }, localization) || signalLostLabel(planetName);
     }
   }
 
@@ -410,12 +437,10 @@ function rehydrateLastKnownViewModel(stored, localization, language, unit) {
     planetId: rule?.id ?? stored.planetId ?? null,
     planetClass,
     planetName,
-    headingPrefix: localization.getMessage('center_heading_prefix') || stored.headingPrefix || "IT'S LIKE",
-    headingSuffix: localization.getMessage('center_heading_suffix') || stored.headingSuffix || 'OUTSIDE',
+    ...headingParts(localization, stored),
     message,
     description,
-    lastUpdatedLabel: localization.getMessage('offline_signal_lost', [planetName])
-      || `Sensors offline — last known: ${planetName}`,
+    lastUpdatedLabel: signalLostLabel(planetName),
     language,
     unit,
     timeOfDay: timeOfDay.id,
@@ -433,29 +458,17 @@ function applyOfflineFallback(localization, language, unit, { errorType = 'unkno
   // offlineFallbacks/tabs exceeds 1. Re-renders still add to `errors`.
   const fallbackForRollup = (mode) => (isNewTab ? mode : null);
 
-  const lastKnown = readLastKnownWeather({ language, unit, locationKey });
-  if (lastKnown) {
-    debug('Applying last-known weather offline fallback');
-    const viewModel = rehydrateLastKnownViewModel(lastKnown, localization, language, unit);
-    applyWeatherToUi(viewModel, localization);
-    recordError({ errorType, errorCode, fallback: fallbackForRollup('last_known') });
-    recordRenderOutcome(isNewTab, 'error', {
-      planetId: viewModel.planetId,
-      planet: viewModel.planetName,
-      timeOfDay: viewModel.timeOfDay
-    });
-    return viewModel;
-  }
+  const lastKnown = readLastKnownWeather({ locationKey });
+  debug(lastKnown
+    ? 'Applying last-known weather offline fallback'
+    : 'No last-known weather; showing random offline planet');
+  const viewModel = lastKnown
+    ? rehydrateLastKnownViewModel(lastKnown, localization, language, unit)
+    : buildOfflineRandomViewModel(localization, language, unit);
 
-  debug('No last-known weather; showing random offline planet');
-  const viewModel = buildOfflineRandomViewModel(localization, language, unit);
   applyWeatherToUi(viewModel, localization);
-  recordError({ errorType, errorCode, fallback: fallbackForRollup('random') });
-  recordRenderOutcome(isNewTab, 'error', {
-    planetId: viewModel.planetId,
-    planet: viewModel.planetName,
-    timeOfDay: viewModel.timeOfDay
-  });
+  recordError({ errorType, errorCode, fallback: fallbackForRollup(lastKnown ? 'last_known' : 'random') });
+  recordRenderOutcome(isNewTab, 'error', viewModel);
   return viewModel;
 }
 
@@ -609,11 +622,7 @@ async function performWeatherRefresh({
     : readWeatherCache({ language, unit, locationKey });
   if (!background && cached) {
     debug('Using cached weather data');
-    recordRenderOutcome(isNewTab, 'cache_hit', {
-      planetId: cached.planetId,
-      planet: cached.planetName,
-      timeOfDay: cached.timeOfDay
-    });
+    recordRenderOutcome(isNewTab, 'cache_hit', cached);
     applyWeatherToUi(cached, localization);
 
     // Cache-first keeps a new tab instant. Automatic locations are re-checked in the
@@ -709,18 +718,14 @@ async function performWeatherRefresh({
       }
       applyWeatherToUi(viewModel, localization);
       persistSuccessfulWeather(viewModel, localization);
-      recordRenderOutcome(isNewTab, 'loaded', {
-        planetId: viewModel.planetId,
-        planet: viewModel.planetName,
-        timeOfDay: viewModel.timeOfDay
-      });
+      recordRenderOutcome(isNewTab, 'loaded', viewModel);
     } catch (error) {
       if (background) {
         if (!isRefreshPassCurrent(generation)) {
           return;
         }
         debug('Background manual-weather refresh failed; keeping cached weather', error?.code ?? 'unknown');
-        recordError({ errorType: 'background_manual_fetch', errorCode: String(error?.status ?? error?.code ?? 'unknown') });
+        recordError({ errorType: 'background_manual_fetch', errorCode: errorCodeOf(error) });
         scheduleOnlineRetry();
         return;
       }
@@ -732,10 +737,13 @@ async function performWeatherRefresh({
     return;
   }
 
+  // Separates "no location" from a weather failure after one, so each visible failure is one event.
+  let locationResolved = false;
   try {
     const position = background
       ? await requestGeolocation(BACKGROUND_GEOLOCATION_OPTIONS)
-      : await resolveLocation(localization);
+      : await resolveLocation();
+    locationResolved = true;
     debug('Geolocation resolved');
     if (background && !isRefreshContextCurrent(backgroundContext)) {
       debug('Discarding a superseded background location check');
@@ -791,11 +799,7 @@ async function performWeatherRefresh({
     }
     applyWeatherToUi(viewModel, localization);
     persistSuccessfulWeather(viewModel, localization);
-    recordRenderOutcome(isNewTab, 'loaded', {
-      planetId: viewModel.planetId,
-      planet: viewModel.planetName,
-      timeOfDay: viewModel.timeOfDay
-    });
+    recordRenderOutcome(isNewTab, 'loaded', viewModel);
 
     // A poor fast fix gets one GPS-quality refinement after render. Its failure must
     // not reach handleWeatherFailure and repaint the rendered weather as offline.
@@ -813,7 +817,7 @@ async function performWeatherRefresh({
         return;
       }
       debug('Location refinement failed; keeping the rendered weather', error?.code ?? 'unknown');
-      recordError({ errorType: 'refine_auto_fetch', errorCode: String(error?.status ?? error?.code ?? 'unknown') });
+      recordError({ errorType: 'refine_auto_fetch', errorCode: errorCodeOf(error) });
     }
   } catch (error) {
     if (background) {
@@ -821,17 +825,31 @@ async function performWeatherRefresh({
         return;
       }
       debug('Background location/weather validation failed; keeping cached weather', error?.code ?? 'unknown');
-      recordError({ errorType: 'background_auto_fetch', errorCode: String(error?.status ?? error?.code ?? 'unknown') });
+      recordError({ errorType: 'background_auto_fetch', errorCode: errorCodeOf(error) });
       scheduleOnlineRetry();
       return;
     }
     console.error('Unable to refresh weather data', error);
     await waitForMinimumHyperspace(loadingStartedAt, minimumLoadingMs);
-    handleWeatherFailure(error, { ...failureContext, errorType: 'auto_fetch' });
+    const fallback = handleWeatherFailure(error, {
+      ...failureContext,
+      errorType: locationResolved ? 'auto_fetch' : 'geolocation'
+    });
+    if (locationResolved) {
+      return;
+    }
+    if (error?.code === GEOLOCATION_PERMISSION_DENIED) {
+      showChooseCityLabel(localization, 'blocked');
+    } else if (fallback?.locationKey === RANDOM_FALLBACK_LOCATION_KEY) {
+      // Last-known weather keeps its own label. navigator.onLine is not consulted: it reads
+      // false on some working connections, where a chosen city would load.
+      showChooseCityLabel(localization, 'not_found');
+    }
   }
 }
 
 if (SHOULD_INIT) {
+  installErrorReporting('newtab');
   refreshWeather();
 
   window.addEventListener('storage', (event) => {
@@ -845,22 +863,14 @@ if (SHOULD_INIT) {
 /** `quiet` replaces a reading already on screen, where the hyperspace wrapper is hidden. */
 function showLoadingState(localization, locationName = null, { quiet = false } = {}) {
   if (quiet) {
-    ['planet', 'center1Text', 'center3Text', 'message', 'description'].forEach((id) => {
-      const element = document.getElementById(id);
-      if (element) {
-        element.innerText = '';
-      }
-    });
+    clearText(['planet', 'center1Text', 'center3Text', 'message', 'description']);
     // Nothing on screen is a reading until this pass renders one.
     currentViewModel = null;
   } else {
     ensureHyperspaceVideo();
   }
 
-  const loadingElement = document.getElementById('loading');
-  if (loadingElement) {
-    loadingElement.innerText = '';
-  }
+  clearText(['loading']);
 
   updateLocationLabel(localization, locationName);
   updateLastUpdated(localization.getMessage('last_updated_placeholder'));
@@ -916,14 +926,7 @@ function applyWeatherToUi(viewModel, localization) {
     lastUpdated,
     lastUpdatedLabel = null,
     locationName,
-    locationKey,
-    language,
-    unit,
-    timeOfDay,
-    timeOfDayLabel,
-    matchReason = '',
-    tempF,
-    tempC
+    timeOfDay
   } = viewModel;
 
   debug('Applying weather to UI', { planetId, timeOfDay });
@@ -932,7 +935,6 @@ function applyWeatherToUi(viewModel, localization) {
 
   updateBackground(planetClass);
   updatePlanetHeading({ name: planetName, prefix: headingPrefix, suffix: headingSuffix });
-  updateMatchReason(matchReason, localization);
   updateMessage(message, viewModel, localization);
   updateDescription(description);
   updateLastUpdated(lastUpdatedLabel || formatLastUpdated(lastUpdated, localization));
@@ -944,7 +946,7 @@ function applyWeatherToUi(viewModel, localization) {
   } catch (error) {
     console.warn('Unable to update the passport for this render', error);
   }
-  clearLoadingText();
+  clearText(['loading']);
 }
 
 function hasRenderedWeather() {
@@ -958,11 +960,13 @@ function hideElementById(id) {
   }
 }
 
-function clearLoadingText() {
-  const loadingElement = document.getElementById('loading');
-  if (loadingElement) {
-    loadingElement.innerText = '';
-  }
+function clearText(ids) {
+  ids.forEach((id) => {
+    const element = document.getElementById(id);
+    if (element) {
+      element.innerText = '';
+    }
+  });
 }
 
 /**
@@ -972,12 +976,7 @@ function clearLoadingText() {
 function showErrorState(localization, locationName = null) {
   hideElementById('test');
 
-  ['planet', 'center1Text', 'center3Text', 'description', 'loading'].forEach((id) => {
-    const element = document.getElementById(id);
-    if (element) {
-      element.innerText = '';
-    }
-  });
+  clearText(['planet', 'center1Text', 'center3Text', 'description', 'loading']);
 
   const messageElement = document.getElementById('message');
   if (messageElement) {
@@ -992,33 +991,31 @@ function showErrorState(localization, locationName = null) {
   updateLastUpdated(localization.getMessage('last_updated_placeholder'));
 }
 
-async function resolveLocation(localization) {
+/**
+ * A blocked location (code 1) comes from the OS or a policy, since the manifest grants the
+ * permission, so it is final and asking again only delays the fallback. A timeout or
+ * unavailable fix gets one more attempt that accepts any position the browser still holds.
+ * The caller records the failure with its fallback; a recovered attempt only counts a retry.
+ */
+async function resolveLocation() {
   if (!('geolocation' in navigator)) {
     debug('Geolocation API unavailable');
-    return Promise.reject(new Error('Geolocation API is not available.'));
+    throw new Error('Geolocation API is not available.');
   }
 
-  const errorMessage = localization.getMessage('alert_geolocation_error') || 'Unable to retrieve your location. Please enable location services for this extension. Check the FAQ for more information.';
+  try {
+    return await requestGeolocation();
+  } catch (error) {
+    debug('Geolocation error', error);
+    if (error?.code === GEOLOCATION_PERMISSION_DENIED) {
+      throw error;
+    }
+  }
 
-  return new Promise((resolve, reject) => {
-    navigator.geolocation.getCurrentPosition(resolve, async (error) => {
-      debug('Geolocation error', error);
-      recordError({ errorType: 'geolocation', errorCode: String(error.code || 'unknown') });
-      if (!hasShownGeolocationError() && !isOnboardingComplete()) {
-        alert(errorMessage);
-        markGeolocationAlerted();
-      }
-
-      try {
-        const retryPosition = await requestGeolocation();
-        debug('Geolocation retry succeeded');
-        resolve(retryPosition);
-      } catch (retryError) {
-        debug('Geolocation retry failed', retryError);
-        reject(retryError);
-      }
-    }, GEOLOCATION_OPTIONS);
-  });
+  const retryPosition = await requestGeolocation(GEOLOCATION_RETRY_OPTIONS);
+  debug('Geolocation retry succeeded');
+  recordLocationRetry();
+  return retryPosition;
 }
 
 function requestGeolocation(options = GEOLOCATION_OPTIONS) {
@@ -1174,6 +1171,11 @@ async function refineAutomaticWeather(initialPosition, initialViewModel, {
   }
 
   const checkedAt = new Date().toISOString();
+  // Records the attempt so the cooldown applies even when it changed nothing.
+  const keepWithCheckRecorded = () => persistWeatherLocationMetadata(activeViewModel, {
+    ...activeViewModel.weatherLocation,
+    highAccuracyCheckedAt: checkedAt
+  });
   let refinedPosition;
   try {
     refinedPosition = await requestGeolocation(HIGH_ACCURACY_GEOLOCATION_OPTIONS);
@@ -1182,10 +1184,7 @@ async function refineAutomaticWeather(initialPosition, initialViewModel, {
     if (!contextIsCurrent(activeViewModel)) {
       return activeViewModel;
     }
-    return persistWeatherLocationMetadata(activeViewModel, {
-      ...activeViewModel.weatherLocation,
-      highAccuracyCheckedAt: checkedAt
-    });
+    return keepWithCheckRecorded();
   }
 
   if (!contextIsCurrent(activeViewModel)) {
@@ -1194,10 +1193,7 @@ async function refineAutomaticWeather(initialPosition, initialViewModel, {
 
   if (!isMateriallyBetterPosition(activePosition, refinedPosition)) {
     debug('High-accuracy result did not materially improve the position');
-    return persistWeatherLocationMetadata(activeViewModel, {
-      ...activeViewModel.weatherLocation,
-      highAccuracyCheckedAt: checkedAt
-    });
+    return keepWithCheckRecorded();
   }
 
   const refinedWeatherLocation = buildWeatherLocation(refinedPosition, {
@@ -1227,10 +1223,7 @@ async function refineAutomaticWeather(initialPosition, initialViewModel, {
     if (!contextIsCurrent(activeViewModel)) {
       return activeViewModel;
     }
-    return persistWeatherLocationMetadata(activeViewModel, {
-      ...activeViewModel.weatherLocation,
-      highAccuracyCheckedAt: checkedAt
-    });
+    return keepWithCheckRecorded();
   }
 }
 
@@ -1258,7 +1251,7 @@ function buildViewModel({
 
   const weatherDescription = weather.weather?.[0]?.description ?? '';
   const tempF = Math.round(temperature);
-  const tempC = Math.round((((tempF - 32) * 5) / 9) * 2) / 2;
+  const tempC = fahrenheitToCelsius(tempF);
   const humidity = Number.isFinite(weather.main?.humidity) ? weather.main.humidity : 0;
   const windSpeedMph = Number.isFinite(weather.wind?.speed) ? weather.wind.speed : 0;
   const sunTimes = extractSunTimes(weather);
@@ -1280,10 +1273,6 @@ function buildViewModel({
   const planetRule = selectPlanetRule(matchContext);
   const reasonKey = explainMatch(planetRule, matchContext);
 
-  const planetKeyBase = `planet_${planetRule.id}`;
-  const descriptionKey = `${planetKeyBase}_description`;
-  const nameKey = `${planetKeyBase}_name`;
-
   const message = buildSummaryMessage({
     planetId: planetRule.id,
     tempF,
@@ -1291,16 +1280,14 @@ function buildViewModel({
     unit,
     timeOfDayLabel: timeOfDay.label
   }, localization);
-  const description = localization.getMessage(descriptionKey) || '';
-  const planetDisplayName = localization.getMessage(nameKey) || planetRule.name;
+  const description = localization.getMessage(`planet_${planetRule.id}_description`) || '';
   const matchReason = localization.getMessage(reasonKey) || '';
 
   return {
     planetId: planetRule.id,
     planetClass: selectBackground(planetRule, timeOfDay.id, timeOfDay.isDaytime),
-    planetName: planetDisplayName,
-    headingPrefix: localization.getMessage('center_heading_prefix') || "IT'S LIKE",
-    headingSuffix: localization.getMessage('center_heading_suffix') || 'OUTSIDE',
+    planetName: localizedPlanetName(planetRule, localization),
+    ...headingParts(localization),
     message,
     description,
     lastUpdated: observationTime.toISOString(),
@@ -1324,12 +1311,6 @@ function buildViewModel({
     timezoneOffset: sunTimes?.timezoneOffset ?? null,
     matchReason
   };
-}
-
-function formatTemperatureLabel(tempF, tempC, unit) {
-  return unit === 'celsius'
-    ? `${tempC}${DEGREE_SYMBOL}C`
-    : `${tempF}${DEGREE_SYMBOL}F`;
 }
 
 function getOppositeUnit(unit) {
@@ -1491,46 +1472,36 @@ function selectBackground(rule, timeOfDay, isDaytime = null) {
     : (rule.backgrounds.night ?? rule.backgrounds.day);
 }
 
+const TIME_OF_DAY_LABELS = Object.freeze({
+  morning: { id: 'morning', key: 'time_of_day_morning', fallback: 'Morning' },
+  afternoon: { id: 'afternoon', key: 'time_of_day_afternoon', fallback: 'Afternoon' },
+  evening: { id: 'evening', key: 'time_of_day_evening', fallback: 'Evening' },
+  night: { id: 'night', key: 'time_of_day_night', fallback: 'Night' },
+  // the small hours get their own label but use the night artwork
+  preDawn: { id: 'night', key: 'time_of_day_pre_dawn', fallback: 'Late Night' }
+});
+
+function timeOfDayResult(period, localization, isDaytime) {
+  const { id, key, fallback } = TIME_OF_DAY_LABELS[period];
+  return { id, label: localization.getMessage(key) || fallback, isDaytime };
+}
+
 function resolveTimeOfDayByHour(date, localization) {
   const hour = date.getHours();
 
   if (hour >= 5 && hour < 12) {
-    return {
-      id: 'morning',
-      label: localization.getMessage('time_of_day_morning') || 'Morning',
-      isDaytime: true
-    };
+    return timeOfDayResult('morning', localization, true);
   }
 
   if (hour >= 12 && hour < 17) {
-    return {
-      id: 'afternoon',
-      label: localization.getMessage('time_of_day_afternoon') || 'Afternoon',
-      isDaytime: true
-    };
+    return timeOfDayResult('afternoon', localization, true);
   }
 
   if (hour >= 17 && hour <= 20) {
-    return {
-      id: 'evening',
-      label: localization.getMessage('time_of_day_evening') || 'Evening',
-      isDaytime: false
-    };
+    return timeOfDayResult('evening', localization, false);
   }
 
-  if (hour > 0 && hour < 5) {
-    return {
-      id: 'night',
-      label: localization.getMessage('time_of_day_pre_dawn') || 'Late Night',
-      isDaytime: false
-    };
-  }
-
-  return {
-    id: 'night',
-    label: localization.getMessage('time_of_day_night') || 'Night',
-    isDaytime: false
-  };
+  return timeOfDayResult(hour > 0 && hour < 5 ? 'preDawn' : 'night', localization, false);
 }
 
 /**
@@ -1544,6 +1515,10 @@ function resolveTimeOfDay(date, localization, sunTimes = null) {
   }
 
   const hour = localHourForSunTimes(date, sunTimes);
+  if (!isDaytime) {
+    return timeOfDayResult(hour > 0 && hour < 5 ? 'preDawn' : 'night', localization, false);
+  }
+
   const tz = resolveTimezoneOffsetSeconds(date, sunTimes.timezoneOffset);
   const nowSod = secondsOfDay(Math.floor(date.getTime() / 1000), tz);
   const sunsetSod = secondsOfDay(sunTimes.sunset, tz);
@@ -1556,48 +1531,16 @@ function resolveTimeOfDay(date, localization, sunTimes = null) {
   // "Evening" there. The last stretch of daylight is evening whatever the hour.
   const eveningSunsetFloorSec = 45 * 60;
 
-  if (!isDaytime) {
-    if (hour > 0 && hour < 5) {
-      return {
-        id: 'night',
-        label: localization.getMessage('time_of_day_pre_dawn') || 'Late Night',
-        isDaytime: false
-      };
-    }
-
-    return {
-      id: 'night',
-      label: localization.getMessage('time_of_day_night') || 'Night',
-      isDaytime: false
-    };
-  }
-
   // hour >= 17 catches long summer days where sunset is still hours away
   if (
     secondsUntilSunset <= eveningSunsetFloorSec
     || (secondsUntilSunset <= eveningWindowSec && hour >= eveningEarliestHour)
     || hour >= 17
   ) {
-    return {
-      id: 'evening',
-      label: localization.getMessage('time_of_day_evening') || 'Evening',
-      isDaytime: true
-    };
+    return timeOfDayResult('evening', localization, true);
   }
 
-  if (hour >= 12) {
-    return {
-      id: 'afternoon',
-      label: localization.getMessage('time_of_day_afternoon') || 'Afternoon',
-      isDaytime: true
-    };
-  }
-
-  return {
-    id: 'morning',
-    label: localization.getMessage('time_of_day_morning') || 'Morning',
-    isDaytime: true
-  };
+  return timeOfDayResult(hour >= 12 ? 'afternoon' : 'morning', localization, true);
 }
 
 function updateBackground(planetClass) {
@@ -1623,10 +1566,6 @@ function updatePlanetHeading({ name, prefix, suffix }) {
   if (center3Element) {
     center3Element.innerText = suffix || 'OUTSIDE';
   }
-}
-
-function updateMatchReason(_matchReason, _localization) {
-  // Match reason stays in the view model for tests/analytics; it is not shown in the UI.
 }
 
 function updateMessage(message, viewModel = null, localization = null) {
@@ -1673,6 +1612,33 @@ function updateLastUpdated(label) {
   }
 
   lastUpdatedElement.innerText = label ?? '';
+}
+
+/**
+ * A location that is blocked or cannot be found turns the location line into the way out.
+ * Those users otherwise get a random planet on every tab and rarely find the city setting
+ * on their own. The next updateLocationLabel() call puts the plain label back.
+ * `reason` is 'blocked' or 'not_found'.
+ */
+function showChooseCityLabel(localization, reason) {
+  const element = document.getElementById('locationLabel');
+  if (!element) {
+    return;
+  }
+
+  const chooseButton = document.createElement('button');
+  chooseButton.type = 'button';
+  chooseButton.className = 'locationLabel__action';
+  chooseButton.textContent = localization.getMessage('location_blocked_choose_city') || 'Choose your city';
+  chooseButton.addEventListener('click', () => {
+    trackBeforeLeaving('settings_opened', { surface: 'location_prompt', reason });
+    openSettingsPage({ hash: 'location' });
+  });
+
+  const label = reason === 'blocked'
+    ? localization.getMessage('location_blocked_label') || 'Location is off'
+    : localization.getMessage('location_not_found_label') || "Couldn't find your location";
+  element.replaceChildren(`${label} \u00B7 `, chooseButton);
 }
 
 function updateLocationLabel(localization, locationName) {
@@ -1737,49 +1703,15 @@ function resolveLocationName(weather, fallbackLocationName) {
   return formatDisplayName(name, state, country);
 }
 
-function formatDisplayName(name, state, country) {
-  const cleanedName = (name ?? '').trim();
-  const cleanedState = (state ?? '').trim();
-  const cleanedCountry = (country ?? '').trim();
-
-  if (!cleanedName) {
-    return '';
-  }
-
-  const parts = [cleanedName];
-  if (cleanedCountry && cleanedCountry.toUpperCase() === 'US') {
-    const abbr = stateToAbbreviation(cleanedState);
-    if (abbr) {
-      parts.push(abbr);
-    }
-    return parts.join(', ');
-  }
-
-  if (cleanedState && cleanedState.toLowerCase() !== cleanedName.toLowerCase()) {
-    parts.push(cleanedState);
-  }
-
-  if (cleanedCountry) {
-    parts.push(cleanedCountry);
-  }
-
-  return parts.join(', ');
-}
-
 export {
   applyOfflineFallback,
   applyWeatherToUi,
   buildManualLocationKey,
   buildOfflineRandomViewModel,
   buildViewModel,
-  ensureHyperspaceVideo,
-  explainMatch,
   extractSunTimes,
-  fetchLocationDetails,
   fetchWeather,
-  formatDisplayName,
   formatLastUpdated,
-  formatTemperatureLabel,
   getOppositeUnit,
   handleTempToggle,
   isNavigatorOffline,
@@ -1787,7 +1719,6 @@ export {
   rebuildViewModelForUnit,
   refreshWeather,
   rehydrateLastKnownViewModel,
-  requestGeolocation,
   resolveIsDaytime,
   resolveLocation,
   resolveLocationName,
@@ -1796,9 +1727,6 @@ export {
   selectPlanetRule,
   showErrorState,
   showLoadingState,
-  stateToAbbreviation,
-  updateLocationLabel,
-  updateMatchReason,
   updateMessage,
   waitForMinimumHyperspace
 };

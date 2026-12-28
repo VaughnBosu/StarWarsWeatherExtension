@@ -12,6 +12,8 @@ import {
   readGeocodeCache,
   STORAGE_KEYS
 } from '../storage.js';
+import { formatDisplayName, stateToAbbreviation } from '../geo.js';
+import { fetchLocationDetails } from '../location-details.js';
 
 globalThis.__SWW_SKIP_INIT__ = true;
 
@@ -92,37 +94,73 @@ function withMockedDate(nowIso, fn) {
   }
 }
 
+const TIME_LABELS = createLocalizationMock({
+  time_of_day_morning: { message: 'Morning' },
+  time_of_day_afternoon: { message: 'Afternoon' },
+  time_of_day_evening: { message: 'Evening' },
+  time_of_day_pre_dawn: { message: 'Late Night' },
+  time_of_day_night: { message: 'Night' }
+});
+
 describe('app helpers', () => {
   test('buildManualLocationKey formats coordinates', () => {
     expect(app.buildManualLocationKey(null)).toBe('manual:invalid');
     expect(app.buildManualLocationKey({ lat: 12.34567, lon: -98.7654 })).toBe('manual:12.3457,-98.7654');
   });
 
-  test('selectPlanetRule matches rules and fallback', () => {
-    const cases = [
-      { context: { tempF: 10, weatherMain: 'Clear', weatherDescription: '', humidity: 10, windSpeedMph: 0 }, id: 'hoth' },
-      { context: { tempF: 60, weatherMain: 'Rain', weatherDescription: '', humidity: 10, windSpeedMph: 0 }, id: 'kamino' },
-      { context: { tempF: 60, weatherMain: 'Fog', weatherDescription: '', humidity: 10, windSpeedMph: 0 }, id: 'endor' },
-      { context: { tempF: 60, weatherMain: 'Clear', weatherDescription: '', humidity: 10, windSpeedMph: 40 }, id: 'bespin' },
-      { context: { tempF: 75, weatherMain: 'Clear', weatherDescription: 'few clouds', humidity: 10, windSpeedMph: 0 }, id: 'scarif' },
-      { context: { tempF: 80, weatherMain: 'Clouds', weatherDescription: 'overcast clouds', humidity: 95, windSpeedMph: 0 }, id: 'dagobah' },
-      { context: { tempF: 40, weatherMain: 'Clear', weatherDescription: '', humidity: 10, windSpeedMph: 0 }, id: 'naboo' },
-      { context: { tempF: 60, weatherMain: 'Clear', weatherDescription: '', humidity: 10, windSpeedMph: 0 }, id: 'coruscant' },
-      { context: { tempF: 90, weatherMain: 'Clear', weatherDescription: '', humidity: 10, windSpeedMph: 0 }, id: 'tatooine' },
-      { context: { tempF: 100, weatherMain: 'Clear', weatherDescription: '', humidity: 10, windSpeedMph: 0 }, id: 'mustafar' }
-    ];
+  describe('selectPlanetRule', () => {
+    const calm = { tempF: 60, weatherMain: 'Clouds', weatherDescription: '', humidity: 10, windSpeedMph: 0 };
+    const pick = (overrides) => app.selectPlanetRule({ ...calm, ...overrides }).id;
 
-    cases.forEach(({ context, id }) => {
-      expect(app.selectPlanetRule(context).id).toBe(id);
+    test.each([
+      ['Snow', 'hoth'],
+      ['Rain', 'kamino'], ['Drizzle', 'kamino'], ['Thunderstorm', 'kamino'],
+      ['Fog', 'endor'], ['Mist', 'endor'],
+      ['Squall', 'ahchTo'],
+      ['Sand', 'geonosis'], ['Dust', 'geonosis'],
+      ['Ash', 'nevarro'], ['Smoke', 'nevarro'], ['Haze', 'nevarro'],
+      ['Clouds', 'coruscant'], ['Tornado', 'coruscant']
+    ])('%s at a mild temperature is %s', (weatherMain, id) => {
+      expect(pick({ weatherMain })).toBe(id);
     });
 
-    expect(app.selectPlanetRule({
-      tempF: Number.NaN,
-      weatherMain: 'Clear',
-      weatherDescription: '',
-      humidity: 0,
-      windSpeedMph: 0
-    }).id).toBe('coruscant');
+    test.each([
+      [32, 'hoth'], [33, 'naboo'], [54, 'naboo'], [55, 'coruscant'], [79, 'coruscant'],
+      [80, 'tatooine'], [95, 'tatooine'], [96, 'mustafar'], [-40, 'hoth'], [130, 'mustafar']
+    ])('%s°F with no special conditions is %s', (tempF, id) => {
+      expect(pick({ tempF })).toBe(id);
+    });
+
+    test('wind, humidity and the Scarif band switch exactly at their thresholds', () => {
+      expect(pick({ windSpeedMph: 34 })).toBe('coruscant');
+      expect(pick({ windSpeedMph: 35 })).toBe('bespin');
+
+      expect(pick({ tempF: 80, humidity: 92 })).toBe('tatooine');
+      expect(pick({ tempF: 80, humidity: 93 })).toBe('dagobah');
+      expect(pick({ tempF: 79, humidity: 99 })).toBe('coruscant');
+
+      const clear = { weatherMain: 'Clear' };
+      expect(pick({ ...clear, tempF: 69 })).toBe('coruscant');
+      expect(pick({ ...clear, tempF: 70 })).toBe('scarif');
+      expect(pick({ ...clear, tempF: 85 })).toBe('scarif');
+      expect(pick({ ...clear, tempF: 86 })).toBe('tatooine');
+      expect(pick({ tempF: 75, weatherDescription: 'Few Clouds' })).toBe('scarif');
+      expect(pick({ tempF: 75, weatherDescription: 'overcast clouds' })).toBe('coruscant');
+    });
+
+    test('the documented precedence between overlapping rules holds', () => {
+      // cold beats everything; a squall is not swallowed by the wind rule; a windy
+      // sandstorm stays Bespin; humid haze stays Dagobah
+      expect(pick({ weatherMain: 'Rain', tempF: 30 })).toBe('hoth');
+      expect(pick({ weatherMain: 'Squall', windSpeedMph: 50 })).toBe('ahchTo');
+      expect(pick({ weatherMain: 'Sand', windSpeedMph: 40 })).toBe('bespin');
+      expect(pick({ weatherMain: 'Haze', tempF: 85, humidity: 95 })).toBe('dagobah');
+      expect(pick({ weatherMain: 'Rain', windSpeedMph: 50 })).toBe('kamino');
+    });
+
+    test('an unusable temperature falls back to Coruscant', () => {
+      expect(pick({ tempF: Number.NaN })).toBe('coruscant');
+    });
   });
 
   test('selectBackground chooses day or night', () => {
@@ -134,20 +172,71 @@ describe('app helpers', () => {
     expect(app.selectBackground(rule, 'morning', false)).toBe('night');
   });
 
-  test('resolveTimeOfDay uses hour boundaries', () => {
-    const localization = createLocalizationMock({
-      time_of_day_morning: { message: 'Morning' },
-      time_of_day_afternoon: { message: 'Afternoon' },
-      time_of_day_evening: { message: 'Evening' },
-      time_of_day_pre_dawn: { message: 'Late Night' },
-      time_of_day_night: { message: 'Night' }
-    });
+  test.each([
+    ['04:59', 'night', 'Late Night', false],
+    ['05:00', 'morning', 'Morning', true],
+    ['11:59', 'morning', 'Morning', true],
+    ['12:00', 'afternoon', 'Afternoon', true],
+    ['16:59', 'afternoon', 'Afternoon', true],
+    ['17:00', 'evening', 'Evening', false],
+    ['20:59', 'evening', 'Evening', false],
+    ['21:00', 'night', 'Night', false],
+    ['00:30', 'night', 'Night', false],
+    ['01:00', 'night', 'Late Night', false]
+  ])('without sun times, %s is %s (%s)', (time, id, label, isDaytime) => {
+    expect(app.resolveTimeOfDay(new Date(`2024-01-01T${time}:00`), TIME_LABELS))
+      .toEqual({ id, label, isDaytime });
+  });
 
-    expect(app.resolveTimeOfDay(new Date('2024-01-01T05:00:00'), localization).id).toBe('morning');
-    expect(app.resolveTimeOfDay(new Date('2024-01-01T12:00:00'), localization).id).toBe('afternoon');
-    expect(app.resolveTimeOfDay(new Date('2024-01-01T17:00:00'), localization).id).toBe('evening');
-    expect(app.resolveTimeOfDay(new Date('2024-01-01T04:00:00'), localization).id).toBe('night');
-    expect(app.resolveTimeOfDay(new Date('2024-01-01T22:00:00'), localization).id).toBe('night');
+  test('with sun times, labels follow the sun and the clock together', () => {
+    const utc = (time) => new Date(`2024-12-15T${time}:00Z`);
+    const sun = (sunrise, sunset) => ({
+      sunrise: utc(sunrise).getTime() / 1000,
+      sunset: utc(sunset).getTime() / 1000,
+      timezoneOffset: 0
+    });
+    const at = (time, sunTimes) => app.resolveTimeOfDay(utc(time), TIME_LABELS, sunTimes);
+
+    // Boston in December: sunset 16:15
+    const boston = sun('07:05', '16:15');
+    expect(at('12:30', boston)).toEqual({ id: 'afternoon', label: 'Afternoon', isDaytime: true });
+    expect(at('14:59', boston)).toEqual({ id: 'afternoon', label: 'Afternoon', isDaytime: true });
+    expect(at('15:10', boston)).toEqual({ id: 'evening', label: 'Evening', isDaytime: true });
+    expect(at('16:15', boston)).toEqual({ id: 'night', label: 'Night', isDaytime: false });
+    expect(at('02:00', boston)).toEqual({ id: 'night', label: 'Late Night', isDaytime: false });
+    expect(at('09:00', boston)).toEqual({ id: 'morning', label: 'Morning', isDaytime: true });
+
+    // Stockholm: sunset 14:48, so only the last 45 minutes of daylight are evening
+    const stockholm = sun('08:40', '14:48');
+    expect(at('14:02', stockholm).id).toBe('afternoon');
+    expect(at('14:04', stockholm).id).toBe('evening');
+
+    // midsummer: still light at 17:00 with sunset hours away
+    expect(at('17:00', sun('04:00', '21:30'))).toEqual({ id: 'evening', label: 'Evening', isDaytime: true });
+  });
+
+  test('daylight that wraps past midnight, and a payload with no timezone, are handled', () => {
+    // sunrise later in the UTC day than sunset: day is everything outside the night window
+    const wrapped = {
+      sunrise: Date.parse('2024-06-15T20:00:00Z') / 1000,
+      sunset: Date.parse('2024-06-15T06:00:00Z') / 1000,
+      timezoneOffset: 0
+    };
+    expect(app.resolveIsDaytime(new Date('2024-06-15T22:00:00Z'), wrapped)).toBe(true);
+    expect(app.resolveIsDaytime(new Date('2024-06-15T03:00:00Z'), wrapped)).toBe(true);
+    expect(app.resolveIsDaytime(new Date('2024-06-15T12:00:00Z'), wrapped)).toBe(false);
+
+    // no timezone in the payload: the device offset is used, so local noon between a
+    // local 06:00 sunrise and 20:00 sunset is day whatever zone the tests run in
+    const local = (time) => new Date(`2024-06-15T${time}:00`);
+    const deviceZone = {
+      sunrise: local('06:00').getTime() / 1000,
+      sunset: local('20:00').getTime() / 1000,
+      timezoneOffset: null
+    };
+    expect(app.resolveIsDaytime(local('12:00'), deviceZone)).toBe(true);
+    expect(app.resolveIsDaytime(local('23:00'), deviceZone)).toBe(false);
+    expect(app.resolveTimeOfDay(local('13:00'), TIME_LABELS, deviceZone).id).toBe('afternoon');
   });
 
   test('resolveIsDaytime follows sunrise/sunset seconds-of-day', () => {
@@ -167,7 +256,7 @@ describe('app helpers', () => {
     expect(app.resolveIsDaytime(new Date('2024-06-15T12:00:00Z'), null)).toBeNull();
   });
 
-  test('selectBackground uses sunrise/sunset for day and night art', () => {
+  test('day and night art follows sunrise and sunset', () => {
     const localization = createLocalizationMock({
       time_of_day_morning: { message: 'Morning' },
       time_of_day_afternoon: { message: 'Afternoon' },
@@ -240,19 +329,23 @@ describe('app helpers', () => {
     const sameDay = withMockedDate('2024-01-02T12:00:00', () => {
       return app.formatLastUpdated('2024-01-02T08:00:00', localization);
     });
-    expect(sameDay.startsWith('TIME:')).toBe(true);
+    // Intl separates the time and "AM" with a narrow no-break space on newer ICU builds
+    expect(sameDay.replace(/\s/g, ' ')).toBe('TIME:8:00 AM');
 
     const differentDay = withMockedDate('2024-01-02T12:00:00', () => {
       return app.formatLastUpdated('2024-01-01T08:00:00', localization);
     });
-    expect(differentDay.startsWith('DATE:')).toBe(true);
+    expect(differentDay.replace(/\s/g, ' ')).toBe('DATE:Jan 1|8:00 AM');
   });
 
   test('formatDisplayName handles US abbreviations', () => {
-    expect(app.stateToAbbreviation('California')).toBe('CA');
-    expect(app.stateToAbbreviation('ca')).toBe('CA');
-    expect(app.formatDisplayName('Los Angeles', 'California', 'US')).toBe('Los Angeles, CA');
-    expect(app.formatDisplayName('Paris', 'Ile-de-France', 'FR')).toBe('Paris, Ile-de-France, FR');
+    expect(stateToAbbreviation('California')).toBe('CA');
+    expect(stateToAbbreviation('ca')).toBe('CA');
+    expect(formatDisplayName('Los Angeles', 'California', 'US')).toBe('Los Angeles, CA');
+    expect(formatDisplayName('Paris', 'Ile-de-France', 'FR')).toBe('Paris, Ile-de-France, FR');
+    // a region repeating the city name is dropped; no city means nothing to show
+    expect(formatDisplayName('Singapore', 'Singapore', 'SG')).toBe('Singapore, SG');
+    expect(formatDisplayName('', 'Texas', 'US')).toBe('');
   });
 
   test('resolveLocationName prefers fallback', () => {
@@ -290,14 +383,48 @@ describe('app helpers', () => {
 
     expect(viewModel.planetClass).toBe('coruscant');
     expect(viewModel.planetId).toBe('coruscant');
-    expect(viewModel.message.includes('\u00B0C')).toBe(true);
+    expect(viewModel.message).toBe('Summary 20\u00B0C Morning');
+    expect(viewModel.timeOfDayLabel).toBe('Morning');
+    expect(viewModel.planetName).toBe('Coruscant');
+    expect(viewModel.description).toBe('Desc');
+    expect(viewModel.headingPrefix).toBe("IT'S LIKE");
+    expect(viewModel.headingSuffix).toBe('OUTSIDE');
     expect(viewModel.locationName).toBe('Austin, TX');
     expect(viewModel.unit).toBe('celsius');
     expect(viewModel.matchReason).toBe('Matched: 55–79°F → Coruscant');
     expect(viewModel.tempF).toBe(68);
-    expect(typeof viewModel.tempC).toBe('number');
+    expect(viewModel.tempC).toBe(20);
     expect(viewModel.sunrise).toBeNull();
     expect(viewModel.sunset).toBeNull();
+  });
+
+  test.each([
+    [68, 68, 20],
+    [69, 69, 20.5],
+    [71.6, 72, 22],
+    [71.4, 71, 21.5],
+    [90, 90, 32],
+    [-40, -40, -40]
+  ])('buildViewModel rounds %s°F to %s°F and %s°C', (temp, tempF, tempC) => {
+    const viewModel = app.buildViewModel({
+      weather: { weather: [{ main: 'Clouds' }], main: { temp } },
+      localization: TIME_LABELS,
+      language: 'en',
+      unit: 'fahrenheit',
+      locationKey: 'auto',
+      fallbackLocationName: ''
+    });
+    expect([viewModel.tempF, viewModel.tempC]).toEqual([tempF, tempC]);
+  });
+
+  test('buildViewModel carries the stale flag and refuses a payload with no condition', () => {
+    const build = (weather, stale) => app.buildViewModel({
+      weather, stale, localization: TIME_LABELS, language: 'en', unit: 'fahrenheit', locationKey: 'auto', fallbackLocationName: ''
+    });
+    const weather = { weather: [{ main: 'Clouds' }], main: { temp: 60 } };
+    expect(build(weather, true).stale).toBe(true);
+    expect(build(weather, false)).not.toHaveProperty('stale');
+    expect(() => build({ weather: [], main: { temp: 60 } }, false)).toThrow('no valid condition');
   });
 
   test('buildViewModel uses the backend observation time and rejects a missing temperature', () => {
@@ -409,15 +536,6 @@ describe('app helpers', () => {
     expect(viewModel.matchReason).toBe('Matched: wind ≥ 35 mph → Bespin');
   });
 
-  test('explainMatch returns predicate-accurate reason keys', () => {
-    expect(app.explainMatch({ id: 'hoth' }, { weatherMain: 'Snow', tempF: 20 })).toBe('planet_reason_hoth_snow');
-    expect(app.explainMatch({ id: 'hoth' }, { weatherMain: 'Clear', tempF: 20 })).toBe('planet_reason_hoth_cold');
-    expect(app.explainMatch({ id: 'bespin' }, { windSpeedMph: 40 })).toBe('planet_reason_bespin_wind');
-    expect(app.explainMatch({ id: 'mustafar' }, { tempF: 100 })).toBe('planet_reason_mustafar_scorching');
-    expect(app.explainMatch({ id: 'coruscant' }, { tempF: 60 })).toBe('planet_reason_coruscant_mild');
-    expect(app.explainMatch({ id: 'coruscant' }, { tempF: Number.NaN })).toBe('planet_reason_coruscant_default');
-  });
-
   test('getOppositeUnit flips fahrenheit and celsius', () => {
     expect(app.getOppositeUnit('fahrenheit')).toBe('celsius');
     expect(app.getOppositeUnit('celsius')).toBe('fahrenheit');
@@ -471,11 +589,11 @@ describe('network helpers', () => {
   test('fetchLocationDetails counts a geocode call only when it misses the cache', async () => {
     globalThis.fetch = createFetchMock([{ json: { location: ANN_ARBOR } }]);
 
-    await app.fetchLocationDetails(ANN_ARBOR.lat, ANN_ARBOR.lon);
+    await fetchLocationDetails(ANN_ARBOR.lat, ANN_ARBOR.lon);
     expect(JSON.parse(localStorage.getItem(STORAGE_KEYS.telemetry)).geocodeCalls).toBe(1);
 
     // second lookup hits the geocode cache, so no new count
-    await app.fetchLocationDetails(ANN_ARBOR.lat, ANN_ARBOR.lon);
+    await fetchLocationDetails(ANN_ARBOR.lat, ANN_ARBOR.lon);
     expect(JSON.parse(localStorage.getItem(STORAGE_KEYS.telemetry)).geocodeCalls).toBe(1);
     expect(globalThis.fetch.calls).toHaveLength(1);
   });
@@ -485,7 +603,7 @@ describe('network helpers', () => {
       { json: { location: ANN_ARBOR } }
     ]);
 
-    const result = await app.fetchLocationDetails(42.2808, -83.743);
+    const result = await fetchLocationDetails(42.2808, -83.743);
     expect(result).toEqual(ANN_ARBOR);
     expect(globalThis.fetch.calls.length).toBe(1);
     expect(readGeocodeCache(42.2808, -83.743).details).toEqual(ANN_ARBOR);
@@ -496,8 +614,8 @@ describe('network helpers', () => {
       { json: { location: ANN_ARBOR } }
     ]);
 
-    await app.fetchLocationDetails(42.2808, -83.743);
-    const nearby = await app.fetchLocationDetails(42.2812, -83.7434);
+    await fetchLocationDetails(42.2808, -83.743);
+    const nearby = await fetchLocationDetails(42.2812, -83.7434);
     expect(nearby).toEqual(ANN_ARBOR);
     expect(globalThis.fetch.calls.length).toBe(1);
   });
@@ -507,8 +625,8 @@ describe('network helpers', () => {
       { json: { location: null } }
     ]);
 
-    expect(await app.fetchLocationDetails(0, 0)).toBeNull();
-    expect(await app.fetchLocationDetails(0, 0)).toBeNull();
+    expect(await fetchLocationDetails(0, 0)).toBeNull();
+    expect(await fetchLocationDetails(0, 0)).toBeNull();
     expect(globalThis.fetch.calls.length).toBe(1);
   });
 
@@ -517,7 +635,7 @@ describe('network helpers', () => {
       { ok: false, status: 500, json: {} }
     ]);
 
-    await expect(app.fetchLocationDetails(42.2808, -83.743)).rejects.toThrow();
+    await expect(fetchLocationDetails(42.2808, -83.743)).rejects.toThrow();
     expect(localStorage.getItem(STORAGE_KEYS.geocodeCache)).toBeNull();
   });
 });
@@ -544,44 +662,41 @@ describe('offline fallback and hyperspace', () => {
     expect(app.isNavigatorOffline()).toBe(false);
   });
 
-  test('buildOfflineRandomViewModel returns offline-themed view model', () => {
+  test('buildOfflineRandomViewModel picks any planet at random and never claims a reading', () => {
     const localization = createLocalizationMock({
       offline_random_planet: { message: 'Random offline' },
-      offline_signal_lost: { message: 'Sensors offline — last known: $1' },
-      center_heading_prefix: { message: "IT'S LIKE" },
-      center_heading_suffix: { message: 'OUTSIDE' },
+      last_updated_placeholder: { message: 'Last Updated: --' },
       time_of_day_morning: { message: 'Morning' },
-      time_of_day_afternoon: { message: 'Afternoon' },
-      time_of_day_evening: { message: 'Evening' },
-      time_of_day_night: { message: 'Night' },
-      time_of_day_pre_dawn: { message: 'Late Night' },
-      planet_hoth_name: { message: 'Hoth' },
-      planet_hoth_description: { message: 'Cold' },
-      planet_kamino_name: { message: 'Kamino' },
-      planet_kamino_description: { message: 'Rain' },
-      planet_endor_name: { message: 'Endor' },
-      planet_endor_description: { message: 'Fog' },
-      planet_bespin_name: { message: 'Bespin' },
-      planet_bespin_description: { message: 'Wind' },
-      planet_scarif_name: { message: 'Scarif' },
-      planet_scarif_description: { message: 'Beach' },
-      planet_dagobah_name: { message: 'Dagobah' },
-      planet_dagobah_description: { message: 'Swamp' },
-      planet_naboo_name: { message: 'Naboo' },
-      planet_naboo_description: { message: 'Mild' },
-      planet_coruscant_name: { message: 'Coruscant' },
-      planet_coruscant_description: { message: 'City' },
-      planet_tatooine_name: { message: 'Tatooine' },
-      planet_tatooine_description: { message: 'Desert' },
-      planet_mustafar_name: { message: 'Mustafar' },
-      planet_mustafar_description: { message: 'Lava' }
+      planet_hoth_name: { message: 'Hoth (localized)' },
+      planet_hoth_description: { message: 'Cold' }
     });
+    const realRandom = Math.random;
+    const pickAt = (value) => {
+      Math.random = () => value;
+      try {
+        return withMockedDate('2024-01-02T06:00:00', () => app.buildOfflineRandomViewModel(localization, 'en', 'fahrenheit'));
+      } finally {
+        Math.random = realRandom;
+      }
+    };
 
-    const viewModel = app.buildOfflineRandomViewModel(localization, 'en', 'fahrenheit');
-    expect(viewModel.offline).toBe(true);
-    expect(viewModel.message).toBe('Random offline');
-    expect(viewModel.planetId).toBeTruthy();
-    expect(viewModel.lastUpdatedLabel.includes(viewModel.planetName)).toBe(true);
+    const first = pickAt(0);
+    expect(first).toMatchObject({
+      planetId: 'hoth',
+      planetName: 'Hoth (localized)',
+      planetClass: 'hoth',
+      description: 'Cold',
+      message: 'Random offline',
+      offline: true,
+      locationKey: 'offline',
+      lastUpdated: null,
+      // a random pick was never a reading, so it must not be labelled "last known"
+      lastUpdatedLabel: 'Last Updated: --',
+      timeOfDay: 'morning'
+    });
+    // the whole list is in play, and a planet with no localized name uses the rule's own
+    expect(pickAt(0.9999)).toMatchObject({ planetId: 'mustafar', planetName: 'Mustafar' });
+    expect(pickAt(0.5).planetId).toBe('scarif');
   });
 
   test('rehydrateLastKnownViewModel marks offline and prefers planetId', () => {
@@ -679,24 +794,21 @@ describe('offline fallback and hyperspace', () => {
 describe('geolocation flow', () => {
   test('resolveLocation rejects without geolocation', async () => {
     globalThis.navigator = { language: 'en-US' };
-    const localization = createLocalizationMock({
-      alert_geolocation_error: { message: 'Geo error' }
-    });
-    await expect(app.resolveLocation(localization)).rejects.toThrow();
+    await expect(app.resolveLocation()).rejects.toThrow('Geolocation API is not available');
   });
 
-  test('resolveLocation retries and resolves', async () => {
+  test('resolveLocation retries a timeout with any cached position and counts the retry', async () => {
     const alertSpy = createSpy();
     globalThis.alert = alertSpy;
 
-    let calls = 0;
+    const optionsSeen = [];
     globalThis.navigator = {
       language: 'en-US',
       geolocation: {
-        getCurrentPosition(success, error) {
-          calls += 1;
-          if (calls === 1) {
-            error(new Error('fail'));
+        getCurrentPosition(success, error, options) {
+          optionsSeen.push(options);
+          if (optionsSeen.length === 1) {
+            error({ code: 3, message: 'Timeout expired' });
           } else {
             success({ coords: { latitude: 1, longitude: 2 } });
           }
@@ -704,33 +816,56 @@ describe('geolocation flow', () => {
       }
     };
 
-    const localization = createLocalizationMock({
-      alert_geolocation_error: { message: 'Geo error' }
-    });
-
-    const result = await app.resolveLocation(localization);
+    const result = await app.resolveLocation();
     expect(result.coords.latitude).toBe(1);
-    expect(alertSpy.calls.length).toBe(1);
+    expect(optionsSeen.map((options) => [options.timeout, options.maximumAge]))
+      .toEqual([[10000, 3600000], [5000, Infinity]]);
+    // a recovered lookup is not a failure: no alert, no error, one retry
+    expect(alertSpy.calls.length).toBe(0);
+    const telemetry = JSON.parse(localStorage.getItem(STORAGE_KEYS.telemetry));
+    expect(telemetry.locationRetries).toBe(1);
+    expect(telemetry.errors).toBe(0);
   });
 
-  test('resolveLocation rejects when retry fails', async () => {
+  test('resolveLocation rejects with the retry error, without a pop-up, when both attempts fail', async () => {
     const alertSpy = createSpy();
     globalThis.alert = alertSpy;
 
+    let calls = 0;
     globalThis.navigator = {
       language: 'en-US',
       geolocation: {
         getCurrentPosition(_success, error) {
-          error(new Error('fail'));
+          calls += 1;
+          error({ code: calls === 1 ? 3 : 2, message: 'fail' });
         }
       }
     };
 
-    const localization = createLocalizationMock({
-      alert_geolocation_error: { message: 'Geo error' }
-    });
+    await expect(app.resolveLocation()).rejects.toMatchObject({ code: 2 });
+    expect(calls).toBe(2);
+    // the in-page city link covers this; a pop-up would block the page
+    expect(alertSpy.calls.length).toBe(0);
+    expect(localStorage.getItem(STORAGE_KEYS.telemetry)).toBeNull();
+  });
 
-    await expect(app.resolveLocation(localization)).rejects.toThrow();
-    expect(alertSpy.calls.length).toBe(1);
+  test('resolveLocation gives up at once when location is blocked', async () => {
+    const alertSpy = createSpy();
+    globalThis.alert = alertSpy;
+
+    let calls = 0;
+    globalThis.navigator = {
+      language: 'en-US',
+      geolocation: {
+        getCurrentPosition(_success, error) {
+          calls += 1;
+          error({ code: 1, message: 'User denied Geolocation' });
+        }
+      }
+    };
+
+    await expect(app.resolveLocation()).rejects.toMatchObject({ code: 1 });
+    expect(calls).toBe(1);
+    expect(alertSpy.calls.length).toBe(0);
   });
 });

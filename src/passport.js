@@ -1,7 +1,7 @@
 import { getVisitedPlanets, getPreferredUnit } from './storage.js';
-import { PLANET_RULES } from './planets.js';
+import { PLANET_RULES, localizedPlanetName } from './planets.js';
 import { openSettingsPage, openTourPage } from './tour.js';
-import { DEGREE_SYMBOL } from './config.js';
+import { fahrenheitToCelsius, formatTemperatureLabel } from './temperature.js';
 import { track } from './telemetry.js';
 
 const TOTAL_WORLDS = PLANET_RULES.length;
@@ -22,10 +22,6 @@ function getPassportElements() {
     hint: document.getElementById('passportHint'),
     progressBar: document.getElementById('passportProgressBar')
   };
-}
-
-function planetDisplayName(planet, localization) {
-  return localization?.getMessage?.(`planet_${planet.id}_name`) || planet.name;
 }
 
 function planetDayArt(planet) {
@@ -147,23 +143,13 @@ function createStampArt(planet) {
   return art;
 }
 
-/** Nearest-half-degree rounding matches the weather readout. */
-function formatThreshold(tempF, unit) {
-  if (unit === 'celsius') {
-    const tempC = Math.round((((tempF - 32) * 5) / 9) * 2) / 2;
-    return `${tempC}${DEGREE_SYMBOL}C`;
-  }
-
-  return `${tempF}${DEGREE_SYMBOL}F`;
-}
-
 function planetRequirement(planet, localization, unit) {
   const requirement = planet?.requirement;
   if (!requirement?.key) {
     return '';
   }
 
-  const substitutions = (requirement.tempsF || []).map((tempF) => formatThreshold(tempF, unit));
+  const substitutions = (requirement.tempsF || []).map((tempF) => formatTemperatureLabel(tempF, fahrenheitToCelsius(tempF), unit));
   return localization?.getMessage?.(requirement.key, substitutions) || '';
 }
 
@@ -183,7 +169,7 @@ function setMenuItemLabel(item, text) {
 
 function stampDescriptor(planet, visitedSet, localization, unit) {
   const isVisited = visitedSet.has(planet.id);
-  const displayName = planetDisplayName(planet, localization);
+  const displayName = localizedPlanetName(planet, localization);
   const status = isVisited
     ? (localization?.getMessage?.('passport_stamp_visited', [displayName]) || `${displayName} visited`)
     : (localization?.getMessage?.('passport_stamp_locked', [displayName]) || `${displayName} locked`);
@@ -490,4 +476,4 @@ export function initPassport(localization) {
   });
 }
 
-export { TOTAL_WORLDS, planetDayArt };
+export { planetDayArt };

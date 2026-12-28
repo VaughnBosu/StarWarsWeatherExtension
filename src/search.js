@@ -1,6 +1,6 @@
 import { getFaviconUrl } from './newtab.js';
 import { SUGGESTION_LIMIT, DEBOUNCE_MS } from './config.js';
-import { track } from './telemetry.js';
+import { trackBeforeLeaving, wakeWorker } from './telemetry.js';
 
 const SHOULD_INIT = !(typeof globalThis !== 'undefined' && globalThis.__SWW_SKIP_INIT__ === true);
 
@@ -40,10 +40,10 @@ export function debounce(fn, ms) {
 
 export async function fetchHistorySuggestions(query) {
   if (!query || query.length < 2) return [];
-  if (typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.sendMessage) return [];
 
   let results;
   try {
+    // also covers a page with no extension runtime: the lookup throws and yields nothing
     results = await chrome.runtime.sendMessage({ type: 'history-search', query });
   } catch {
     return [];
@@ -169,6 +169,7 @@ export function handleSearchSubmit(event, { searchInput, selectedUrl }) {
   if (!searchInput) return;
 
   if (selectedUrl) {
+    // only Enter after a choice gets here, and selectSuggestion already counted that choice
     window.location.href = selectedUrl;
     return;
   }
@@ -176,19 +177,32 @@ export function handleSearchSubmit(event, { searchInput, selectedUrl }) {
   const query = searchInput.value.trim();
   if (!query) return;
 
-  track('search_performed', { kind: looksLikeUrl(query) ? 'url' : 'query' });
+  trackBeforeLeaving('search_performed', { kind: looksLikeUrl(query) ? 'url' : 'query' });
 
   if (looksLikeUrl(query)) {
     window.location.href = normalizeUrl(query);
     return;
   }
 
-  if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
-    try {
-      chrome.runtime.sendMessage({ type: 'search-query', text: query, disposition: 'CURRENT_TAB' });
-    } catch {
-      window.location.href = `https://www.google.com/search?q=${encodeURIComponent(query)}`;
-    }
+  // The background worker hands the query to the browser's default search engine. If it
+  // cannot (no worker, the search permission was revoked, the message fails), search on
+  // the web directly so a submit never does nothing.
+  const searchOnWeb = () => {
+    window.location.href = `https://www.google.com/search?q=${encodeURIComponent(query)}`;
+  };
+
+  if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) {
+    searchOnWeb();
+    return;
+  }
+
+  try {
+    Promise.resolve(chrome.runtime.sendMessage({ type: 'search-query', text: query, disposition: 'CURRENT_TAB' }))
+      .then((response) => {
+        if (response?.ok === false) searchOnWeb();
+      }, searchOnWeb);
+  } catch {
+    searchOnWeb();
   }
 }
 
@@ -201,6 +215,10 @@ if (SHOULD_INIT && typeof document !== 'undefined') {
     let selectedSuggestion = null;
 
     function selectSuggestion(url) {
+      // Enter can repeat the same choice while the page is still loading; count it once
+      if (url !== selectedSuggestion) {
+        trackBeforeLeaving('search_performed', { kind: 'suggestion' });
+      }
       selectedSuggestion = url;
       window.location.href = url;
     }
@@ -215,6 +233,7 @@ if (SHOULD_INIT && typeof document !== 'undefined') {
     }, DEBOUNCE_MS);
 
     searchInput.addEventListener('input', () => {
+      wakeWorker();
       selectedSuggestion = null;
       const query = searchInput.value.trim();
       if (query.length < 2) {

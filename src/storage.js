@@ -1,9 +1,19 @@
+import {
+  CACHE_TTL_MS,
+  GEOCODE_CACHE_MAX_ENTRIES,
+  GEOCODE_CACHE_PRECISION,
+  GEOCODE_CACHE_TTL_MS,
+  GEOCODE_NEGATIVE_CACHE_TTL_MS,
+  GEOCODE_QUERY_CACHE_MAX_ENTRIES,
+  GEOCODING_RESULT_LIMIT
+} from './config.js';
+import { roundCoordinate } from './coordinates.js';
+
 const STORAGE_KEYS = Object.freeze({
   cache: 'sww.cache',
   lastKnownWeather: 'sww.lastKnownWeather',
   language: 'language',
   unit: 'unit',
-  geolocationAlerted: 'alerted',
   manualLocation: 'manualLocation',
   showSearchBar: 'showSearchBar',
   showShortcuts: 'showShortcuts',
@@ -24,20 +34,6 @@ const LEGACY_CACHE_KEYS = Object.freeze([
   'planetName',
   'date'
 ]);
-
-import {
-  CACHE_TTL_MS,
-  GEOCODE_CACHE_MAX_ENTRIES,
-  GEOCODE_CACHE_PRECISION,
-  GEOCODE_CACHE_TTL_MS,
-  GEOCODE_NEGATIVE_CACHE_TTL_MS,
-  GEOCODE_QUERY_CACHE_MAX_ENTRIES,
-  GEOCODING_RESULT_LIMIT
-} from './config.js';
-import { roundCoordinate } from './coordinates.js';
-
-// re-exported so callers read the cap off the store that applies it
-export { GEOCODE_QUERY_CACHE_MAX_ENTRIES };
 
 /**
  * localStorage writes throw on quota/blocked storage. Everything here is a cache or
@@ -159,9 +155,12 @@ export function buildGeocodeCacheKey(latitude, longitude) {
   return `${rounded(lat)},${rounded(lon)}`;
 }
 
-/** Newest first. Prunes expired entries from storage as a side effect. */
-function readGeocodeEntries() {
-  const raw = localStorage.getItem(STORAGE_KEYS.geocodeCache);
+/**
+ * Shared by the two geocode caches, which are capped newest-first lists in one key.
+ * Prunes dead entries from storage as a side effect; `isLive` decides per entry.
+ */
+function readCachedEntries(storageKey, isLive) {
+  const raw = localStorage.getItem(storageKey);
   if (!raw) {
     return [];
   }
@@ -170,35 +169,50 @@ function readGeocodeEntries() {
   try {
     parsed = JSON.parse(raw);
   } catch (error) {
-    console.warn('Failed to parse cached geocode payload', error);
-    clearGeocodeCache();
+    console.warn(`Failed to parse cached ${storageKey} payload`, error);
+    safeRemoveItem(storageKey);
     return [];
   }
 
   if (!Array.isArray(parsed)) {
-    clearGeocodeCache();
+    safeRemoveItem(storageKey);
     return [];
   }
 
-  const live = parsed.filter((entry) => {
-    if (!entry || typeof entry !== 'object' || !entry.key) {
-      return false;
-    }
-
-    const ttl = entry.details ? GEOCODE_CACHE_TTL_MS : GEOCODE_NEGATIVE_CACHE_TTL_MS;
-    return isWithinTtl(entry.lastUpdated, ttl);
-  });
+  const live = parsed.filter((entry) => entry && typeof entry === 'object' && entry.key && isLive(entry));
 
   if (live.length !== parsed.length) {
     if (live.length === 0) {
-      clearGeocodeCache();
+      safeRemoveItem(storageKey);
     } else {
       // best-effort; a failed prune still returns the live entries
-      safeSetItem(STORAGE_KEYS.geocodeCache, JSON.stringify(live));
+      safeSetItem(storageKey, JSON.stringify(live));
     }
   }
 
   return live;
+}
+
+/**
+ * Moves `record` to the front and drops the oldest past `maxEntries`. Guarded: a throw
+ * here would discard the result the caller just paid a backend request for.
+ */
+function writeCachedEntry(storageKey, record, maxEntries, isLive) {
+  const entries = readCachedEntries(storageKey, isLive).filter((entry) => entry.key !== record.key);
+  entries.unshift(record);
+  safeSetItem(storageKey, JSON.stringify(entries.slice(0, maxEntries)));
+  return record;
+}
+
+function isLiveGeocodeEntry(entry) {
+  return isWithinTtl(entry.lastUpdated, entry.details ? GEOCODE_CACHE_TTL_MS : GEOCODE_NEGATIVE_CACHE_TTL_MS);
+}
+
+function isLiveGeocodeQueryEntry(entry) {
+  return Array.isArray(entry.results) && isWithinTtl(
+    entry.lastUpdated,
+    entry.results.length > 0 ? GEOCODE_CACHE_TTL_MS : GEOCODE_NEGATIVE_CACHE_TTL_MS
+  );
 }
 
 /** null means nothing cached; an entry with null `details` means "cached: no place here". */
@@ -208,7 +222,8 @@ export function readGeocodeCache(latitude, longitude) {
     return null;
   }
 
-  return readGeocodeEntries().find((entry) => entry.key === key) ?? null;
+  return readCachedEntries(STORAGE_KEYS.geocodeCache, isLiveGeocodeEntry)
+    .find((entry) => entry.key === key) ?? null;
 }
 
 /**
@@ -221,26 +236,11 @@ export function writeGeocodeCache(latitude, longitude, details) {
     return null;
   }
 
-  const record = {
+  return writeCachedEntry(STORAGE_KEYS.geocodeCache, {
     key,
     details: details && typeof details === 'object' ? details : null,
     lastUpdated: new Date().toISOString()
-  };
-
-  const entries = readGeocodeEntries().filter((entry) => entry.key !== key);
-  entries.unshift(record);
-
-  // guarded: a throw here would discard the place name fetchLocationDetails just paid for
-  safeSetItem(
-    STORAGE_KEYS.geocodeCache,
-    JSON.stringify(entries.slice(0, GEOCODE_CACHE_MAX_ENTRIES))
-  );
-
-  return record;
-}
-
-export function clearGeocodeCache() {
-  safeRemoveItem(STORAGE_KEYS.geocodeCache);
+  }, GEOCODE_CACHE_MAX_ENTRIES, isLiveGeocodeEntry);
 }
 
 /**
@@ -278,47 +278,6 @@ function normalizeGeocodeQueryResults(results) {
     .slice(0, GEOCODING_RESULT_LIMIT);
 }
 
-/** Newest first. Prunes expired entries from storage as a side effect. */
-function readGeocodeQueryEntries() {
-  const raw = localStorage.getItem(STORAGE_KEYS.geocodeQueryCache);
-  if (!raw) {
-    return [];
-  }
-
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (error) {
-    console.warn('Failed to parse cached geocode query payload', error);
-    clearGeocodeQueryCache();
-    return [];
-  }
-
-  if (!Array.isArray(parsed)) {
-    clearGeocodeQueryCache();
-    return [];
-  }
-
-  const live = parsed.filter((entry) => {
-    if (!entry || typeof entry !== 'object' || !entry.key || !Array.isArray(entry.results)) {
-      return false;
-    }
-
-    const ttl = entry.results.length > 0 ? GEOCODE_CACHE_TTL_MS : GEOCODE_NEGATIVE_CACHE_TTL_MS;
-    return isWithinTtl(entry.lastUpdated, ttl);
-  });
-
-  if (live.length !== parsed.length) {
-    if (live.length === 0) {
-      clearGeocodeQueryCache();
-    } else {
-      safeSetItem(STORAGE_KEYS.geocodeQueryCache, JSON.stringify(live));
-    }
-  }
-
-  return live;
-}
-
 /** null means never searched; an entry with empty `results` means "searched: no such city". */
 export function readGeocodeQueryCache(query) {
   const key = buildGeocodeQueryKey(query);
@@ -326,7 +285,8 @@ export function readGeocodeQueryCache(query) {
     return null;
   }
 
-  return readGeocodeQueryEntries().find((entry) => entry.key === key) ?? null;
+  return readCachedEntries(STORAGE_KEYS.geocodeQueryCache, isLiveGeocodeQueryEntry)
+    .find((entry) => entry.key === key) ?? null;
 }
 
 /**
@@ -339,25 +299,11 @@ export function writeGeocodeQueryCache(query, results) {
     return null;
   }
 
-  const record = {
+  return writeCachedEntry(STORAGE_KEYS.geocodeQueryCache, {
     key,
     results: normalizeGeocodeQueryResults(results),
     lastUpdated: new Date().toISOString()
-  };
-
-  const entries = readGeocodeQueryEntries().filter((entry) => entry.key !== key);
-  entries.unshift(record);
-
-  safeSetItem(
-    STORAGE_KEYS.geocodeQueryCache,
-    JSON.stringify(entries.slice(0, GEOCODE_QUERY_CACHE_MAX_ENTRIES))
-  );
-
-  return record;
-}
-
-export function clearGeocodeQueryCache() {
-  safeRemoveItem(STORAGE_KEYS.geocodeQueryCache);
+  }, GEOCODE_QUERY_CACHE_MAX_ENTRIES, isLiveGeocodeQueryEntry);
 }
 
 /** Epoch milliseconds before which new tabs should not call the backend, or null. */
@@ -394,7 +340,7 @@ export function writeLastKnownWeather(payload) {
  * No TTL check (stale OK). Language/unit mismatches pass on purpose since the caller
  * re-localizes; a locationKey mismatch describes another city and would mislabel it.
  */
-export function readLastKnownWeather({ language, unit, locationKey } = {}) {
+export function readLastKnownWeather({ locationKey } = {}) {
   const raw = localStorage.getItem(STORAGE_KEYS.lastKnownWeather);
   if (!raw) {
     return null;
@@ -443,22 +389,10 @@ export function setPreferredLanguage(language) {
 }
 
 export function getPreferredUnit() {
-  const stored = localStorage.getItem(STORAGE_KEYS.unit);
-  if (!stored) {
-    return 'fahrenheit';
-  }
-
-  const normalised = stored.toLowerCase();
-  if (normalised === 'celsius') {
-    return 'celsius';
-  }
-
-  // older builds stored the typo "farenheit"
-  if (normalised === 'farenheit' || normalised === 'fahrenheit') {
-    return 'fahrenheit';
-  }
-
-  return 'fahrenheit';
+  // anything else, including the "farenheit" typo older builds stored, is Fahrenheit
+  return localStorage.getItem(STORAGE_KEYS.unit)?.toLowerCase() === 'celsius'
+    ? 'celsius'
+    : 'fahrenheit';
 }
 
 export function setPreferredUnit(unit) {
@@ -472,16 +406,39 @@ export function setPreferredUnit(unit) {
   localStorage.setItem(STORAGE_KEYS.unit, value);
 }
 
-export function hasShownGeolocationError() {
-  return localStorage.getItem(STORAGE_KEYS.geolocationAlerted) === 'true';
+/** False until a unit is saved, while getPreferredUnit() answers Fahrenheit either way. */
+export function hasStoredUnit() {
+  return localStorage.getItem(STORAGE_KEYS.unit) !== null;
 }
 
-export function markGeolocationAlerted() {
-  localStorage.setItem(STORAGE_KEYS.geolocationAlerted, 'true');
+/**
+ * Whether this browser has shown the extension before, finished setup or not. The setup
+ * page writes a telemetry record too, so ask before it tracks anything.
+ */
+export function hasEarlierUse() {
+  return [
+    STORAGE_KEYS.telemetry,
+    STORAGE_KEYS.lastKnownWeather,
+    STORAGE_KEYS.visitedPlanets,
+    STORAGE_KEYS.cache
+  ].some((key) => localStorage.getItem(key) !== null);
 }
 
-export function clearGeolocationAlerted() {
-  localStorage.removeItem(STORAGE_KEYS.geolocationAlerted);
+/** The US, its territories and the few other places that read temperatures in Fahrenheit. */
+const FAHRENHEIT_REGIONS = new Set([
+  'US', 'PR', 'GU', 'VI', 'AS', 'MP', 'UM', 'BS', 'BZ', 'KY', 'PW', 'FM', 'MH', 'LR'
+]);
+
+/** Starting unit for a new install. A tag with no region uses its language's likeliest one. */
+export function defaultUnitForLocale(locale) {
+  try {
+    const parsed = new Intl.Locale(locale);
+    const region = parsed.region ?? parsed.maximize().region;
+    return FAHRENHEIT_REGIONS.has(region) ? 'fahrenheit' : 'celsius';
+  } catch {
+    // missing or malformed, so nothing better than the long-standing default
+    return 'fahrenheit';
+  }
 }
 
 export function getManualLocation() {

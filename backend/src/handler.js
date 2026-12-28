@@ -14,6 +14,8 @@ const BASE_HEADERS = Object.freeze({
   'X-Content-Type-Options': 'nosniff'
 });
 
+const NO_STORE = Object.freeze({ 'Cache-Control': 'private, no-store' });
+
 function response(statusCode, body, headers = {}) {
   return {
     statusCode,
@@ -44,7 +46,7 @@ export function createHandler({
       metrics.add('ConfigurationError');
       metrics.add('ServerErrorResponse');
       metrics.emit();
-      return response(500, { code: 'internal_error' }, { 'Cache-Control': 'private, no-store' });
+      return response(500, { code: 'internal_error' }, NO_STORE);
     }
     const metrics = metricsFactory({ namespace: config.namespace, route });
     metrics.add('BackendRequest');
@@ -57,9 +59,7 @@ export function createHandler({
       }
 
       const service = serviceProvider ? await serviceProvider(config) : await getRuntime(config);
-      const sourceIp = event?.requestContext?.http?.sourceIp
-        ?? event?.requestContext?.identity?.sourceIp
-        ?? null;
+      const sourceIp = event?.requestContext?.http?.sourceIp;
       const result = await service(request, metrics, {
         // Used only for a short-lived, one-way abuse-control bucket. It is
         // never included in application logs, metrics, cache values, or provider calls.
@@ -73,14 +73,11 @@ export function createHandler({
       if (error instanceof HttpError) {
         metrics.add('BackendRejectedRequest');
         metrics.add('ClientErrorResponse');
-        return response(error.statusCode, { code: error.code }, {
-          'Cache-Control': 'private, no-store',
-          ...error.headers
-        });
+        return response(error.statusCode, { code: error.code }, { ...NO_STORE, ...error.headers });
       }
       metrics.add('UnhandledError');
       metrics.add('ServerErrorResponse');
-      return response(500, { code: 'internal_error' }, { 'Cache-Control': 'private, no-store' });
+      return response(500, { code: 'internal_error' }, NO_STORE);
     } finally {
       try {
         metrics.emit();

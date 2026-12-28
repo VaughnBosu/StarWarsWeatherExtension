@@ -7,20 +7,19 @@ import {
   getShowGoogleApps,
   getShowSearchBar,
   getShowShortcuts,
-  readGeocodeQueryCache,
   setManualLocation,
   setPreferredLanguage,
   setPreferredUnit,
   setShowExtrasInHyperspace,
   setShowGoogleApps,
   setShowSearchBar,
-  setShowShortcuts,
-  writeGeocodeQueryCache
+  setShowShortcuts
 } from './storage.js';
-import { loadLocalization, invalidateLocalizationCache } from './i18n.js';
-import { stateToAbbreviation } from './geo.js';
-import { searchLocations } from './backend-client.js';
-import { recordGeocodeCall, track } from './telemetry.js';
+import { applyTranslations, invalidateLocalizationCache, loadLocalization } from './i18n.js';
+import { formatDisplayName } from './geo.js';
+import { fetchLocationSuggestions } from './location-details.js';
+import { requestOptionalPermissions } from './permissions.js';
+import { installErrorReporting, trackBeforeLeaving } from './telemetry.js';
 
 let currentLocalization = null;
 let manualLocationStatus = null;
@@ -28,6 +27,7 @@ let manualLocationStatus = null;
 const SHOULD_INIT = !(typeof globalThis !== 'undefined' && globalThis.__SWW_SKIP_INIT__ === true);
 
 if (SHOULD_INIT && typeof document !== 'undefined') {
+  installErrorReporting(currentPage());
   document.addEventListener('DOMContentLoaded', initialize);
 }
 
@@ -37,6 +37,37 @@ async function initialize() {
   attachNewtabHandlers();
   attachManualLocationHandlers();
   await refreshLocalization(getPreferredLanguage());
+  focusLinkedSection();
+}
+
+/** The toolbar popup and the settings page both run this file. */
+function currentPage() {
+  return window.location.pathname.endsWith('/popup.html') ? 'popup' : 'settings';
+}
+
+/** Where a manual location change came from, to tell whether the new tab's prompt works. */
+function manualLocationSource() {
+  return isOpenedFromLocationPrompt() ? 'location_prompt' : currentPage();
+}
+
+/** The new tab's location prompt is the only link to `#location`. */
+function isOpenedFromLocationPrompt() {
+  return window.location.hash === '#location';
+}
+
+/** Coming from that prompt, the city search is ready to type in. */
+function focusLinkedSection() {
+  if (!isOpenedFromLocationPrompt()) {
+    return;
+  }
+
+  const input = document.getElementById('manualLocationInput');
+  if (!input) {
+    return;
+  }
+
+  input.scrollIntoView({ block: 'center' });
+  input.focus();
 }
 
 function attachUnitHandlers() {
@@ -46,7 +77,7 @@ function attachUnitHandlers() {
       const value = event.target.value === 'celsius' ? 'celsius' : 'fahrenheit';
       setPreferredUnit(value);
       clearWeatherCache();
-      track('setting_changed', { setting: 'unit', value, surface: 'popup' });
+      trackBeforeLeaving('setting_changed', { setting: 'unit', value, surface: 'popup' });
     });
   });
 }
@@ -64,7 +95,7 @@ function attachLanguageHandlers() {
       }
       setPreferredLanguage(language);
       clearWeatherCache();
-      track('setting_changed', { setting: 'language', value: language, surface: 'popup' });
+      trackBeforeLeaving('setting_changed', { setting: 'language', value: language, surface: 'popup' });
       invalidateLocalizationCache(language);
       await refreshLocalization(language);
     });
@@ -73,9 +104,16 @@ function attachLanguageHandlers() {
 
 async function refreshLocalization(language) {
   currentLocalization = await loadLocalization(language);
-  applyTranslations(currentLocalization);
+  applyTranslations(currentLocalization, { titleKey: 'popup_title' });
   synchroniseControls();
+
+  // A search outcome on screen (no results, an error) stays, in the new language;
+  // otherwise the box shows the resting status.
+  const status = manualLocationStatus;
   populateManualLocationInput();
+  if (status) {
+    renderManualLocationMessage(status.type, status.value);
+  }
 }
 
 function synchroniseControls() {
@@ -138,71 +176,48 @@ function syncHyperspaceCheckboxUi(eitherVisible) {
   }
 }
 
+/** A toggle whose feature needs an optional permission; a declined request unchecks it. */
+function attachPermissionedToggle(checkbox, { permissions, deniedKey, setting, store }) {
+  if (!checkbox) {
+    return;
+  }
+
+  checkbox.addEventListener('change', async () => {
+    clearPermissionHint(checkbox);
+    if (checkbox.checked && !(await requestOptionalPermissions(permissions))) {
+      checkbox.checked = false;
+      showPermissionHint(checkbox, deniedKey);
+      return;
+    }
+    store(checkbox.checked);
+    trackBeforeLeaving('setting_changed', { setting, enabled: checkbox.checked, surface: 'popup' });
+    syncHyperspaceCheckboxUi(getShowSearchBar() || getShowShortcuts());
+  });
+}
+
 function attachNewtabHandlers() {
-  const searchBarCheckbox = document.getElementById('showSearchBar');
-  const shortcutsCheckbox = document.getElementById('showShortcuts');
-  const googleAppsCheckbox = document.getElementById('showGoogleApps');
-  const extrasInHyperspaceCheckbox = document.getElementById('showExtrasInHyperspace');
+  attachPermissionedToggle(document.getElementById('showSearchBar'), {
+    permissions: ['search', 'history'],
+    deniedKey: 'popup_permission_denied_search',
+    setting: 'searchBar',
+    store: setShowSearchBar
+  });
+  attachPermissionedToggle(document.getElementById('showShortcuts'), {
+    permissions: ['topSites'],
+    deniedKey: 'popup_permission_denied_shortcuts',
+    setting: 'shortcuts',
+    store: setShowShortcuts
+  });
 
-  if (searchBarCheckbox) {
-    searchBarCheckbox.addEventListener('change', async (event) => {
-      clearPermissionHint(searchBarCheckbox);
-      if (event.target.checked && typeof chrome !== 'undefined' && chrome.permissions) {
-        try {
-          const granted = await chrome.permissions.request({ permissions: ['search', 'history'] });
-          if (!granted) {
-            searchBarCheckbox.checked = false;
-            showPermissionHint(searchBarCheckbox, 'popup_permission_denied_search');
-            return;
-          }
-        } catch {
-          searchBarCheckbox.checked = false;
-          showPermissionHint(searchBarCheckbox, 'popup_permission_denied_search');
-          return;
-        }
-      }
-      setShowSearchBar(event.target.checked);
-      track('setting_changed', { setting: 'searchBar', enabled: event.target.checked, surface: 'popup' });
-      syncHyperspaceCheckboxUi(getShowSearchBar() || getShowShortcuts());
-    });
-  }
+  document.getElementById('showGoogleApps')?.addEventListener('change', (event) => {
+    setShowGoogleApps(event.target.checked);
+    trackBeforeLeaving('setting_changed', { setting: 'googleApps', enabled: event.target.checked, surface: 'popup' });
+  });
 
-  if (shortcutsCheckbox) {
-    shortcutsCheckbox.addEventListener('change', async (event) => {
-      clearPermissionHint(shortcutsCheckbox);
-      if (event.target.checked && typeof chrome !== 'undefined' && chrome.permissions) {
-        try {
-          const granted = await chrome.permissions.request({ permissions: ['topSites'] });
-          if (!granted) {
-            shortcutsCheckbox.checked = false;
-            showPermissionHint(shortcutsCheckbox, 'popup_permission_denied_shortcuts');
-            return;
-          }
-        } catch {
-          shortcutsCheckbox.checked = false;
-          showPermissionHint(shortcutsCheckbox, 'popup_permission_denied_shortcuts');
-          return;
-        }
-      }
-      setShowShortcuts(event.target.checked);
-      track('setting_changed', { setting: 'shortcuts', enabled: event.target.checked, surface: 'popup' });
-      syncHyperspaceCheckboxUi(getShowSearchBar() || getShowShortcuts());
-    });
-  }
-
-  if (googleAppsCheckbox) {
-    googleAppsCheckbox.addEventListener('change', (event) => {
-      setShowGoogleApps(event.target.checked);
-      track('setting_changed', { setting: 'googleApps', enabled: event.target.checked, surface: 'popup' });
-    });
-  }
-
-  if (extrasInHyperspaceCheckbox) {
-    extrasInHyperspaceCheckbox.addEventListener('change', (event) => {
-      setShowExtrasInHyperspace(event.target.checked);
-      track('setting_changed', { setting: 'extrasInHyperspace', enabled: event.target.checked, surface: 'popup' });
-    });
-  }
+  document.getElementById('showExtrasInHyperspace')?.addEventListener('change', (event) => {
+    setShowExtrasInHyperspace(event.target.checked);
+    trackBeforeLeaving('setting_changed', { setting: 'extrasInHyperspace', enabled: event.target.checked, surface: 'popup' });
+  });
 }
 
 function showPermissionHint(checkbox, messageKey) {
@@ -251,23 +266,14 @@ async function handleManualLocationSearch(input) {
 
   const query = input.value.trim();
   if (!query) {
-    const manualLocation = getManualLocation();
-    if (manualLocation) {
-      renderManualLocationMessage('selected', manualLocation.displayName || manualLocation.name || '');
-    } else {
-      renderManualLocationMessage('auto');
-    }
-    const container = getManualLocationResultsContainer();
-    if (container) {
-      container.innerHTML = '';
-    }
+    renderManualLocationStatus();
     return;
   }
 
   renderManualLocationMessage('searching');
 
   try {
-    const results = await fetchManualLocationSuggestions(query);
+    const results = await fetchLocationSuggestions(query);
     renderManualLocationOptions(results);
   } catch (error) {
     console.error('Manual location search failed', error);
@@ -278,9 +284,8 @@ async function handleManualLocationSearch(input) {
 function handleManualLocationClear() {
   setManualLocation(null);
   clearWeatherCache();
-  track('manual_location_changed', { action: 'cleared' });
+  trackBeforeLeaving('manual_location_changed', { action: 'cleared', source: manualLocationSource() });
   populateManualLocationInput();
-  renderManualLocationMessage('auto');
 }
 
 function populateManualLocationInput() {
@@ -290,29 +295,18 @@ function populateManualLocationInput() {
   }
 
   const manualLocation = getManualLocation();
-  if (manualLocation) {
-    input.value = manualLocation.displayName || manualLocation.name || '';
-    renderManualLocationMessage('selected', manualLocation.displayName || manualLocation.name || '');
-  } else {
-    input.value = '';
-    renderManualLocationMessage('auto');
-  }
+  input.value = manualLocation ? (manualLocation.displayName || manualLocation.name || '') : '';
+  renderManualLocationStatus();
 }
 
-// Can't share the reverse-geocode cache: that one is keyed by coordinates, and a
-// city-name search has none until it returns. Own query-keyed store instead.
-async function fetchManualLocationSuggestions(query) {
-  const cached = readGeocodeQueryCache(query);
-  if (cached) {
-    // a cached empty list is a remembered "no such city", so don't re-request it
-    return cached.results;
+/** The resting message under the search box: the chosen city, or automatic location. */
+function renderManualLocationStatus() {
+  const manualLocation = getManualLocation();
+  if (manualLocation) {
+    renderManualLocationMessage('selected', manualLocation.displayName || manualLocation.name || '');
+  } else {
+    renderManualLocationMessage('auto');
   }
-
-  recordGeocodeCall();
-  const results = await searchLocations(query);
-  // empty lists cached too (shorter negative TTL) so retyping a typo doesn't re-request
-  writeGeocodeQueryCache(query, results);
-  return results;
 }
 
 function renderManualLocationOptions(results) {
@@ -334,7 +328,7 @@ function renderManualLocationOptions(results) {
       return;
     }
 
-    const displayName = formatManualLocationDisplay(result);
+    const displayName = formatDisplayName(result.name, result.state, result.country);
     if (!displayName) {
       return;
     }
@@ -354,9 +348,12 @@ function renderManualLocationOptions(results) {
         displayName
       });
       clearWeatherCache();
-      track('manual_location_changed', { action: 'set', country: result.country || 'unknown' });
+      trackBeforeLeaving('manual_location_changed', {
+        action: 'set',
+        country: result.country || 'unknown',
+        source: manualLocationSource()
+      });
       populateManualLocationInput();
-      renderManualLocationMessage('selected', displayName);
     });
 
     container.appendChild(button);
@@ -369,60 +366,6 @@ function renderManualLocationOptions(results) {
 
 function getManualLocationResultsContainer() {
   return document.getElementById('manualLocationResults');
-}
-
-function applyTranslations(localization) {
-  if (!localization) {
-    return;
-  }
-
-  document.querySelectorAll('[data-i18n]').forEach((element) => {
-    const key = element.getAttribute('data-i18n');
-    if (!key) {
-      return;
-    }
-
-    element.innerText = localization.getMessage(key) || '';
-  });
-
-  document.querySelectorAll('[data-i18n-html]').forEach((element) => {
-    const key = element.getAttribute('data-i18n-html');
-    if (!key) {
-      return;
-    }
-
-    element.innerHTML = localization.getMessage(key) || '';
-  });
-
-  document.querySelectorAll('[data-i18n-placeholder]').forEach((element) => {
-    const key = element.getAttribute('data-i18n-placeholder');
-    if (!key) {
-      return;
-    }
-
-    const message = localization.getMessage(key) || '';
-    element.setAttribute('placeholder', message);
-  });
-
-  document.querySelectorAll('[data-i18n-aria-label]').forEach((element) => {
-    const key = element.getAttribute('data-i18n-aria-label');
-    if (!key) {
-      return;
-    }
-
-    const message = localization.getMessage(key) || '';
-    element.setAttribute('aria-label', message);
-  });
-
-  // Full-tab settings (and popup) don't always expand __MSG_*__ in <title>.
-  const title = localization.getMessage('popup_title');
-  if (title && typeof document !== 'undefined') {
-    document.title = title;
-  }
-
-  if (manualLocationStatus) {
-    renderManualLocationMessage(manualLocationStatus.type, manualLocationStatus.value);
-  }
 }
 
 function renderManualLocationMessage(type, value) {
@@ -477,53 +420,16 @@ function getManualLocationStatusText(type, value) {
   }
 }
 
-function formatManualLocationDisplay(result) {
-  const name = (result.name ?? '').trim();
-  const state = (result.state ?? '').trim();
-  const country = (result.country ?? '').trim();
-
-  if (!name) {
-    return ''; 
-  }
-
-  const parts = [name];
-
-  if (country.toUpperCase() === 'US') {
-    if (state) {
-      parts.push(stateToAbbreviation(state));
-    }
-  } else {
-    if (state && state.toLowerCase() !== name.toLowerCase()) {
-      parts.push(state);
-    }
-    if (country) {
-      parts.push(country);
-    }
-  }
-
-  return parts.join(', ');
-}
-
 export {
-  applyTranslations,
   attachLanguageHandlers,
-  attachManualLocationHandlers,
   attachNewtabHandlers,
   attachUnitHandlers,
   clearPermissionHint,
-  fetchManualLocationSuggestions,
-  formatManualLocationDisplay,
-  getManualLocationResultsContainer,
-  getManualLocationStatusText,
   handleManualLocationClear,
   handleManualLocationSearch,
   initialize,
-  populateManualLocationInput,
   refreshLocalization,
   renderManualLocationMessage,
   renderManualLocationOptions,
-  showPermissionHint,
-  stateToAbbreviation,
-  syncHyperspaceCheckboxUi,
-  synchroniseControls
+  showPermissionHint
 };

@@ -340,9 +340,3 @@ export async function searchLocations(query) {
   }
   return locations;
 }
-
-export const __testing = Object.freeze({
-  getBackendBaseUrl,
-  requestJson,
-  validateWeatherPayload
-});

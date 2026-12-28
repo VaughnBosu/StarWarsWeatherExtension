@@ -2,11 +2,10 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import {
   buildGeocodeCacheKey,
   buildGeocodeQueryKey,
-  clearGeolocationAlerted,
-  GEOCODE_QUERY_CACHE_MAX_ENTRIES,
   readGeocodeQueryCache,
   writeGeocodeQueryCache,
   clearWeatherCache,
+  defaultUnitForLocale,
   getManualLocation,
   getPreferredLanguage,
   getPreferredUnit,
@@ -14,9 +13,14 @@ import {
   getShowSearchBar,
   getShowShortcuts,
   getVisitedPlanets,
-  hasShownGeolocationError,
+  getShowExtrasInHyperspace,
+  setShowExtrasInHyperspace,
+  setShowSearchBar,
+  setShowShortcuts,
+  isOnboardingComplete,
+  markOnboardingComplete,
+  hasStoredUnit,
   setShowGoogleApps,
-  markGeolocationAlerted,
   markPlanetVisited,
   readGeocodeCache,
   readLastKnownWeather,
@@ -32,7 +36,11 @@ import {
   writeWeatherCache,
   STORAGE_KEYS
 } from '../storage.js';
-import { GEOCODE_CACHE_MAX_ENTRIES, GEOCODING_RESULT_LIMIT } from '../config.js';
+import {
+  GEOCODE_CACHE_MAX_ENTRIES,
+  GEOCODE_QUERY_CACHE_MAX_ENTRIES,
+  GEOCODING_RESULT_LIMIT
+} from '../config.js';
 import { installStorageMock } from './testUtils.js';
 
 const realNavigator = globalThis.navigator;
@@ -145,6 +153,36 @@ describe('storage cache', () => {
     clearWeatherCache();
     expect(localStorage.getItem(STORAGE_KEYS.cache)).toBeNull();
     expect(localStorage.getItem('description')).toBeNull();
+  });
+});
+
+describe('weather cache records written by older versions', () => {
+  const stored = (record) => localStorage.setItem(STORAGE_KEYS.cache, JSON.stringify({
+    planetId: 'hoth', lastUpdated: new Date().toISOString(), ...record
+  }));
+
+  test('a record with no language never matches: its message is in an unknown language', () => {
+    stored({ unit: 'fahrenheit', locationKey: 'auto' });
+    expect(readWeatherCache({ language: 'en', unit: 'fahrenheit', locationKey: 'auto' })).toBeNull();
+    expect(readWeatherCache({ unit: 'fahrenheit', locationKey: 'auto' }).planetId).toBe('hoth');
+  });
+
+  test('a record with no unit matches either unit', () => {
+    stored({ language: 'en', locationKey: 'auto' });
+    expect(readWeatherCache({ language: 'en', unit: 'celsius', locationKey: 'auto' }).planetId).toBe('hoth');
+  });
+
+  test('a record with no location is automatic, so it never answers a chosen city', () => {
+    stored({ language: 'en', unit: 'fahrenheit' });
+    expect(readWeatherCache({ language: 'en', unit: 'fahrenheit', locationKey: 'auto' }).planetId).toBe('hoth');
+    expect(readWeatherCache({ language: 'en', unit: 'fahrenheit', locationKey: 'manual:1.0000,2.0000' })).toBeNull();
+  });
+
+  test('a chosen city\'s record never answers automatic location, or another city', () => {
+    stored({ language: 'en', unit: 'fahrenheit', locationKey: 'manual:1.0000,2.0000' });
+    expect(readWeatherCache({ language: 'en', unit: 'fahrenheit', locationKey: 'auto' })).toBeNull();
+    expect(readWeatherCache({ language: 'en', unit: 'fahrenheit', locationKey: 'manual:3.0000,4.0000' })).toBeNull();
+    expect(readWeatherCache({ language: 'en', unit: 'fahrenheit', locationKey: 'manual:1.0000,2.0000' }).planetId).toBe('hoth');
   });
 });
 
@@ -657,8 +695,14 @@ describe('preferences and flags', () => {
   test('getPreferredLanguage falls back to browser language', () => {
     globalThis.navigator = { language: 'es-MX' };
     expect(getPreferredLanguage()).toBe('es');
+    globalThis.navigator = { language: 'zh-TW' };
+    expect(getPreferredLanguage()).toBe('zh');
     globalThis.navigator = { language: 'fr-FR' };
     expect(getPreferredLanguage()).toBe('en');
+    // an explicit choice beats the browser
+    setPreferredLanguage('ES');
+    expect(localStorage.getItem(STORAGE_KEYS.language)).toBe('es');
+    expect(getPreferredLanguage()).toBe('es');
   });
 
   test('setPreferredLanguage clears when empty', () => {
@@ -675,21 +719,69 @@ describe('preferences and flags', () => {
     expect(getPreferredUnit()).toBe('fahrenheit');
   });
 
+  test('an unset unit stays Fahrenheit whatever the locale, so updates change nobody', () => {
+    globalThis.navigator = { language: 'de-DE' };
+    expect(getPreferredUnit()).toBe('fahrenheit');
+    expect(hasStoredUnit()).toBe(false);
+  });
+
+  test('hasStoredUnit is true for any saved value, including the legacy typo', () => {
+    localStorage.setItem(STORAGE_KEYS.unit, 'farenheit');
+    expect(hasStoredUnit()).toBe(true);
+  });
+
+  test.each([
+    'US', 'PR', 'GU', 'VI', 'AS', 'MP', 'UM', 'BS', 'BZ', 'KY', 'PW', 'FM', 'MH', 'LR'
+  ])('defaultUnitForLocale starts region %s on Fahrenheit', (region) => {
+    expect(defaultUnitForLocale(`en-${region}`)).toBe('fahrenheit');
+  });
+
+  test.each([
+    ['en', 'fahrenheit'],
+    ['es-US', 'fahrenheit'],
+    ['en-us', 'fahrenheit'],
+    ['en-GB', 'celsius'],
+    ['en-CA', 'celsius'],
+    ['ja', 'celsius'],
+    ['es', 'celsius'],
+    ['es-419', 'celsius'],
+    ['zh-Hant-TW', 'celsius'],
+    // missing or malformed keeps the old default
+    [undefined, 'fahrenheit'],
+    [null, 'fahrenheit'],
+    ['', 'fahrenheit'],
+    ['not a locale', 'fahrenheit']
+  ])('defaultUnitForLocale(%p) is %s', (locale, unit) => {
+    expect(defaultUnitForLocale(locale)).toBe(unit);
+  });
+
   test('setPreferredUnit normalizes values', () => {
-    setPreferredUnit('celsius');
+    setPreferredUnit('CELSIUS');
     expect(localStorage.getItem(STORAGE_KEYS.unit)).toBe('celsius');
-    setPreferredUnit('fahrenheit');
+    setPreferredUnit('Fahrenheit');
+    expect(localStorage.getItem(STORAGE_KEYS.unit)).toBe('fahrenheit');
+    // anything unrecognised is stored as the default, never verbatim
+    setPreferredUnit('kelvin');
     expect(localStorage.getItem(STORAGE_KEYS.unit)).toBe('fahrenheit');
     setPreferredUnit(null);
     expect(localStorage.getItem(STORAGE_KEYS.unit)).toBeNull();
   });
 
-  test('geolocation alert flags', () => {
-    expect(hasShownGeolocationError()).toBe(false);
-    markGeolocationAlerted();
-    expect(hasShownGeolocationError()).toBe(true);
-    clearGeolocationAlerted();
-    expect(hasShownGeolocationError()).toBe(false);
+  test('the new-tab toggles and onboarding flag round-trip, each under its own key', () => {
+    expect(getShowExtrasInHyperspace()).toBe(false);
+    setShowExtrasInHyperspace(true);
+    expect(getShowExtrasInHyperspace()).toBe(true);
+    expect(localStorage.getItem(STORAGE_KEYS.showExtrasInHyperspace)).toBe('true');
+    setShowExtrasInHyperspace(false);
+    expect(getShowExtrasInHyperspace()).toBe(false);
+
+    setShowSearchBar(true);
+    setShowShortcuts(false);
+    expect([getShowSearchBar(), getShowShortcuts()]).toEqual([true, false]);
+
+    expect(isOnboardingComplete()).toBe(false);
+    markOnboardingComplete();
+    expect(isOnboardingComplete()).toBe(true);
   });
 
   test('getShowSearchBar defaults to false when unset', () => {
@@ -755,6 +847,14 @@ describe('visited planets', () => {
     expect(markPlanetVisited('')).toEqual([]);
     expect(markPlanetVisited(null)).toEqual([]);
     expect(markPlanetVisited('  ')).toEqual([]);
+  });
+
+  test('getVisitedPlanets drops duplicates and junk from a stored list', () => {
+    localStorage.setItem(STORAGE_KEYS.visitedPlanets, JSON.stringify(['hoth', 'hoth', '', 7, null, '  ', 'naboo']));
+    expect(getVisitedPlanets()).toEqual(['hoth', 'naboo']);
+
+    localStorage.setItem(STORAGE_KEYS.visitedPlanets, JSON.stringify({ hoth: true }));
+    expect(getVisitedPlanets()).toEqual([]);
   });
 
   test('getVisitedPlanets clears invalid payloads', () => {

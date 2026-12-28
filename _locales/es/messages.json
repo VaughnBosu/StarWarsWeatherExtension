@@ -5,9 +5,6 @@
   "extensionDescription": {
     "message": "Abre una nueva pestaña con un fondo de Star Wars según el clima."
   },
-  "loading_weather": {
-    "message": "Cargando el clima..."
-  },
   "error_weather_unavailable": {
     "message": "No se pudieron obtener los datos del clima en este momento."
   },
@@ -16,9 +13,6 @@
   },
   "offline_random_planet": {
     "message": "Sensores fuera de línea — señal perdida. Mostrando un sector aleatorio."
-  },
-  "alert_geolocation_error": {
-    "message": "No se pudo obtener tu ubicación. Activa los servicios de ubicación para esta extensión. Consulta las preguntas frecuentes para más información."
   },
   "center_heading_prefix": {
     "message": "SE SIENTE COMO"
@@ -209,48 +203,6 @@
   "popup_settings_kicker": {
     "message": "Preferencias"
   },
-  "popup_github_cta": {
-    "message": "GitHub"
-  },
-  "popup_card_github_desc": {
-    "message": "@vaughnbosu"
-  },
-  "popup_card_rate_title": {
-    "message": "Deja una valoración"
-  },
-  "popup_card_rate_desc": {
-    "message": "Chrome Web Store"
-  },
-  "popup_card_source_title": {
-    "message": "Código fuente"
-  },
-  "popup_card_source_desc": {
-    "message": "StarWarsWeatherExtension"
-  },
-  "popup_card_bug_title": {
-    "message": "Reportar un error"
-  },
-  "popup_card_bug_desc": {
-    "message": "Abrir un issue en GitHub"
-  },
-  "popup_card_faq_title": {
-    "message": "Preguntas frecuentes"
-  },
-  "popup_card_faq_desc": {
-    "message": "Dudas comunes"
-  },
-  "popup_card_survey_title": {
-    "message": "Encuesta"
-  },
-  "popup_card_survey_desc": {
-    "message": "Comparte tu opinión"
-  },
-  "popup_card_coffee_title": {
-    "message": "Invítame un café"
-  },
-  "popup_card_coffee_desc": {
-    "message": "Apoya el proyecto"
-  },
   "popup_subtitle": {
     "message": "Ajusta la nueva pestaña a tu gusto: unidades, idioma, ubicación y extras."
   },
@@ -271,9 +223,6 @@
   },
   "popup_tour_title": {
     "message": "Recorrido por la galaxia"
-  },
-  "popup_tour_hint": {
-    "message": "Explora el arte diurno y nocturno de cada mundo en un recorrido a pantalla completa."
   },
   "popup_tour_open": {
     "message": "Recorrido por la galaxia"
@@ -373,9 +322,6 @@
   },
   "onboarding_welcome_cta": {
     "message": "Comenzar"
-  },
-  "onboarding_language_label": {
-    "message": "Idioma"
   },
   "onboarding_location_title": {
     "message": "¿Cómo quieres que encontremos tu clima?"
@@ -643,5 +589,14 @@
   },
   "passport_stamp_requirement": {
     "message": "$1 requiere: $2"
+  },
+  "location_blocked_label": {
+    "message": "Ubicación desactivada"
+  },
+  "location_not_found_label": {
+    "message": "No se pudo encontrar tu ubicación"
+  },
+  "location_blocked_choose_city": {
+    "message": "Elige tu ciudad"
   }
 }

@@ -1,4 +1,5 @@
 import { Window } from 'happy-dom';
+import { formatMessage } from '../i18n.js';
 
 export function createSpy(impl = () => {}) {
   const spy = (...args) => {
@@ -9,7 +10,7 @@ export function createSpy(impl = () => {}) {
   return spy;
 }
 
-export function createStorageMock(initial = {}) {
+function createStorageMock(initial = {}) {
   const store = new Map(Object.entries(initial));
   return {
     getItem(key) {
@@ -20,9 +21,6 @@ export function createStorageMock(initial = {}) {
     },
     removeItem(key) {
       store.delete(key);
-    },
-    clear() {
-      store.clear();
     },
     _store: store
   };
@@ -40,7 +38,6 @@ export function installDom(html = '') {
   document.body.innerHTML = html;
   globalThis.window = window;
   globalThis.document = document;
-  globalThis.HTMLElement = window.HTMLElement;
   globalThis.Event = window.Event;
   globalThis.KeyboardEvent = window.KeyboardEvent;
   globalThis.MutationObserver = window.MutationObserver;
@@ -50,7 +47,6 @@ export function installDom(html = '') {
 export function teardownDom() {
   delete globalThis.window;
   delete globalThis.document;
-  delete globalThis.HTMLElement;
   delete globalThis.Event;
   delete globalThis.KeyboardEvent;
   delete globalThis.MutationObserver;
@@ -69,17 +65,12 @@ export function createFetchMock(responses = []) {
     if (responses.length === 0) {
       throw new Error('Unexpected fetch call');
     }
-    const response = responses.shift();
-    if (response instanceof Error) {
-      throw response;
-    }
-    const { ok = true, status = 200, headers = {} } = response;
-    const body = response.json ?? response.body ?? {};
+    const { ok = true, status = 200, headers = {}, json = {} } = responses.shift();
     return {
       ok,
       status,
       headers: { get: (name) => headers[name] ?? null },
-      json: async () => (typeof body === 'function' ? body() : body)
+      json: async () => json
     };
   };
   fetchMock.calls = calls;
@@ -94,28 +85,15 @@ export function createLocalizationMock(messages = {}, language = 'en') {
       if (!entry) {
         return '';
       }
-      const template = entry.message ?? entry;
-      const values = Array.isArray(substitutions) ? substitutions : [substitutions];
-      return values.reduce((result, value, index) => {
-        const placeholder = new RegExp(`\\$${index + 1}`, 'g');
-        return result.replace(placeholder, value);
-      }, template);
+      // the production formatter, so tests exercise the real substitution rules
+      return formatMessage(entry.message ?? entry, Array.isArray(substitutions) ? substitutions : [substitutions]);
     }
   };
 }
 
-export function installRuntimeMock({ useBrowser = true, getURL } = {}) {
-  const runtime = {
-    getURL: getURL || ((path) => `chrome-extension://test/${path}`)
-  };
-
-  if (useBrowser) {
-    globalThis.browser = { runtime };
-    delete globalThis.chrome;
-  } else {
-    globalThis.chrome = { runtime };
-    delete globalThis.browser;
-  }
-
+export function installRuntimeMock() {
+  const runtime = { getURL: (path) => `chrome-extension://test/${path}` };
+  globalThis.browser = { runtime };
+  delete globalThis.chrome;
   return runtime;
 }

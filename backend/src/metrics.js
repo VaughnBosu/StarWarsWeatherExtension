@@ -1,6 +1,6 @@
 // Only a few fields become CloudWatch metrics; the rest stay in the EMF log
 // document for Logs Insights queries.
-const CUSTOM_METRICS = new Set([
+export const CUSTOM_METRICS = new Set([
   'BackendRequest',
   'CacheFreshHit',
   'CacheStaleServed',

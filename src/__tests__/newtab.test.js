@@ -1,10 +1,12 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import {
   createLocalizationMock,
+  createSpy,
   installDom,
   installStorageMock,
   teardownDom
 } from './testUtils.js';
+import { resetTelemetryForTests } from '../telemetry.js';
 
 globalThis.__SWW_SKIP_INIT__ = true;
 
@@ -26,9 +28,11 @@ afterEach(() => {
 
 describe('getFaviconUrl', () => {
   test('returns google favicon URL for valid site', () => {
-    const url = newtab.getFaviconUrl('https://example.com/page');
-    expect(url).toContain('google.com/s2/favicons');
-    expect(url).toContain('example.com');
+    // only the hostname is sent to the favicon service, never the path
+    expect(newtab.getFaviconUrl('https://example.com/private/page?q=1'))
+      .toBe('https://www.google.com/s2/favicons?sz=32&domain_url=example.com');
+    expect(newtab.getFaviconUrl('https://example.com/', 16))
+      .toBe('https://www.google.com/s2/favicons?sz=16&domain_url=example.com');
   });
 
   test('returns empty string for invalid URL', () => {
@@ -126,6 +130,74 @@ describe('renderShortcuts', () => {
     expect(container.querySelectorAll('.shortcut-tile').length).toBe(1);
   });
 
+  describe('opening a tile', () => {
+    let sendMessage;
+
+    beforeEach(() => {
+      // also forgets earlier wake-ups, which would throttle the ones here
+      resetTelemetryForTests();
+      sendMessage = createSpy(() => Promise.resolve({ ok: true }));
+      globalThis.chrome = { runtime: { sendMessage } };
+    });
+
+    afterEach(() => {
+      delete globalThis.chrome;
+    });
+
+    function renderTiles() {
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      newtab.renderShortcuts([
+        { title: 'Private', url: 'https://private.example/page' },
+        { title: 'Other', url: 'https://other.example/' }
+      ], container);
+      return container.querySelectorAll('.shortcut-tile');
+    }
+
+    test.each([
+      ['a plain click', {}],
+      ['a cmd-click', { metaKey: true }],
+      ['a ctrl-click', { ctrlKey: true }],
+      ['a shift-click', { shiftKey: true }]
+    ])('%s is reported through the worker once and left to the browser', (_label, modifiers) => {
+      const click = new window.MouseEvent('click', { bubbles: true, cancelable: true, ...modifiers });
+      const tile = renderTiles()[1];
+      let preventedByPage = null;
+      // read before cancelling, so the test itself does not navigate
+      document.body.addEventListener('click', (event) => {
+        preventedByPage = event.defaultPrevented;
+        event.preventDefault();
+      });
+      tile.dispatchEvent(click);
+
+      expect(preventedByPage).toBe(false);
+      expect(tile.href).toBe('https://other.example/');
+      expect(sendMessage.calls).toEqual([
+        [{ type: 'track-event', name: 'shortcut_clicked', properties: { slot: 2 } }]
+      ]);
+    });
+
+    test('pointing at or tabbing to a tile wakes the worker, at most once per idle period', () => {
+      const realNow = Date.now;
+      let now = realNow();
+      Date.now = () => now;
+      try {
+        const tiles = renderTiles();
+        tiles[0].dispatchEvent(new Event('pointerenter'));
+        expect(sendMessage.calls).toEqual([[{ type: 'wake' }]]);
+        tiles[1].dispatchEvent(new Event('focus'));
+        expect(sendMessage.calls.length).toBe(1);
+
+        // the worker may have been stopped after 30 idle seconds
+        now += 30000;
+        tiles[1].dispatchEvent(new Event('focus'));
+        expect(sendMessage.calls.length).toBe(2);
+      } finally {
+        Date.now = realNow;
+      }
+    });
+  });
+
   test('handles null container gracefully', () => {
     expect(() => newtab.renderShortcuts([], null)).not.toThrow();
   });
@@ -144,9 +216,15 @@ describe('applySearchPlaceholder', () => {
     expect(input.placeholder).toBe('Search Google or type a URL');
   });
 
-  test('handles null input gracefully', () => {
-    const localization = createLocalizationMock({});
+  test('a missing input or localization is ignored, and a missing string keeps the markup placeholder', () => {
+    const localization = createLocalizationMock({ search_placeholder: { message: 'Search' } });
     expect(() => newtab.applySearchPlaceholder(null, localization)).not.toThrow();
+
+    const input = document.createElement('input');
+    input.placeholder = 'from markup';
+    expect(() => newtab.applySearchPlaceholder(input, null)).not.toThrow();
+    newtab.applySearchPlaceholder(input, createLocalizationMock({}));
+    expect(input.placeholder).toBe('from markup');
   });
 });
 

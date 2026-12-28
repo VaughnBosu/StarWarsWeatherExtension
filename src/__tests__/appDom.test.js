@@ -4,6 +4,7 @@ import { join } from 'path';
 import { HYPERSPACE_MIN_MS } from '../config.js';
 import {
   createLocalizationMock,
+  createSpy,
   installDom,
   installNavigator,
   installRuntimeMock,
@@ -18,6 +19,8 @@ import {
   writeLastKnownWeather,
   STORAGE_KEYS
 } from '../storage.js';
+import { resetTelemetryForTests } from '../telemetry.js';
+import { Moderok } from '../vendor/moderok.js';
 
 globalThis.__SWW_SKIP_INIT__ = true;
 
@@ -132,7 +135,12 @@ describe('app DOM updates', () => {
 
     expect(getPreferredUnit()).toBe('celsius');
     expect(document.querySelector('#message .temp-toggle').textContent).toBe('32\u00B0C');
-    expect(document.getElementById('message').innerText.includes('32\u00B0C')).toBe(true);
+    expect(document.getElementById('message').textContent).toBe("32\u00B0C, It's a Hot Afternoon");
+
+    // the rendered temperature is the control: clicking it switches back
+    document.querySelector('#message .temp-toggle').click();
+    expect(getPreferredUnit()).toBe('fahrenheit');
+    expect(document.querySelector('#message .temp-toggle').textContent).toBe('90\u00B0F');
   });
 
   test('showLoadingState clears loading and sets placeholder', () => {
@@ -170,11 +178,20 @@ describe('app DOM updates', () => {
       location_display_unknown: { message: 'Showing weather in: your area' }
     });
 
+    // leftovers from an earlier render must not read as the current sky
+    const stale = ['planet', 'center1Text', 'center3Text', 'description', 'loading'];
+    stale.forEach((id) => { document.getElementById(id).innerText = 'leftover'; });
+    document.getElementById('test').style.display = '';
+
     app.showErrorState(localization, null);
 
     expect(document.getElementById('message').innerText).toBe('Unable to retrieve weather data right now.');
-    expect(document.getElementById('description').innerText).toBe('');
+    stale.forEach((id) => {
+      expect([id, document.getElementById(id).innerText]).toEqual([id, '']);
+    });
+    expect(document.getElementById('test').style.display).toBe('none');
     expect(document.getElementById('LastUpdated').innerText).toBe('Last Updated: --');
+    expect(document.getElementById('locationLabel').innerText).toBe('Showing weather in: your area');
   });
 
   test('applyOfflineFallback random planet clears hyperspace-style empty loading', () => {
@@ -219,7 +236,7 @@ describe('app DOM updates', () => {
     expect(document.getElementById('background').className).not.toBe('hyperspace');
     expect(document.getElementById('loading').innerText).toBe('');
     expect(document.getElementById('message').innerText).toContain('Sensors offline');
-    expect(document.getElementById('LastUpdated').innerText).toContain('Sensors offline');
+    expect(document.getElementById('LastUpdated').innerText).toBe('Last Updated: --');
   });
 });
 
@@ -355,29 +372,7 @@ describe('new tab render', () => {
   });
 
   test('a fresh cache hit never instantiates the hyperspace video', async () => {
-    writeWeatherCache({
-      planetId: 'hoth',
-      planetClass: 'hoth',
-      planetName: 'Hoth',
-      headingPrefix: "IT'S LIKE",
-      headingSuffix: 'OUTSIDE',
-      message: 'Cold',
-      description: 'Ice',
-      lastUpdated: new Date().toISOString(),
-      lastUpdatedLabel: 'Last Updated: now',
-      freshUntil: new Date(Date.now() + 20 * 60 * 1000).toISOString(),
-      locationKey: 'auto',
-      locationName: 'Austin, TX',
-      weatherLocation: {
-        cell: '30.27,-97.74',
-        accuracyMeters: 50,
-        positionAt: new Date().toISOString()
-      },
-      language: 'en',
-      unit: 'fahrenheit',
-      timeOfDay: 'afternoon',
-      timeOfDayLabel: 'Afternoon'
-    });
+    writeWeatherCache(cachedHoth());
     const fetchMock = installFetchRouter([LOCALE_ROUTE]);
 
     await app.refreshWeather();
@@ -563,29 +558,9 @@ describe('new tab render', () => {
   });
 
   test('a poor same-cell cache validation can refine after cached weather is visible', async () => {
-    writeWeatherCache({
-      planetId: 'hoth',
-      planetClass: 'hoth',
-      planetName: 'Hoth',
-      headingPrefix: "IT'S LIKE",
-      headingSuffix: 'OUTSIDE',
-      message: 'Cold',
-      description: 'Ice',
-      lastUpdated: new Date().toISOString(),
-      lastUpdatedLabel: 'Last Updated: now',
-      freshUntil: new Date(Date.now() + 20 * 60 * 1000).toISOString(),
-      locationKey: 'auto',
-      locationName: 'Austin, TX',
-      weatherLocation: {
-        cell: '30.27,-97.74',
-        accuracyMeters: 2000,
-        positionAt: new Date().toISOString()
-      },
-      language: 'en',
-      unit: 'fahrenheit',
-      timeOfDay: 'afternoon',
-      timeOfDayLabel: 'Afternoon'
-    });
+    writeWeatherCache(cachedHoth({
+      weatherLocation: { cell: '30.27,-97.74', accuracyMeters: 2000, positionAt: new Date().toISOString() }
+    }));
 
     const optionsSeen = [];
     const planetsWhenLocationWasRequested = [];
@@ -626,39 +601,18 @@ describe('new tab render', () => {
   });
 
   test('renders cached weather before checking location, then refreshes after movement', async () => {
-    writeWeatherCache({
-      planetId: 'hoth',
-      planetClass: 'hoth',
-      planetName: 'Hoth',
-      headingPrefix: "IT'S LIKE",
-      headingSuffix: 'OUTSIDE',
-      message: 'Cold',
-      description: 'Ice',
-      lastUpdated: new Date().toISOString(),
-      lastUpdatedLabel: 'Last Updated: now',
-      freshUntil: new Date(Date.now() + 20 * 60 * 1000).toISOString(),
-      locationKey: 'auto',
-      locationName: 'Austin, TX',
-      weatherLocation: {
-        cell: '30.27,-97.74',
-        accuracyMeters: 50,
-        positionAt: new Date().toISOString()
-      },
-      language: 'en',
-      unit: 'fahrenheit',
-      timeOfDay: 'afternoon',
-      timeOfDayLabel: 'Afternoon'
-    });
+    writeWeatherCache(cachedHoth());
 
     let planetWhenLocationWasRequested = null;
+    // asserted after the refresh: a throw in here is swallowed as a failed background check
+    const optionsSeen = [];
     installNavigator(globalThis.window, {
       language: 'en-US',
       onLine: true,
       geolocation: {
         getCurrentPosition(success, _error, options) {
           planetWhenLocationWasRequested = document.getElementById('planet').innerText;
-          expect(options.enableHighAccuracy).toBe(false);
-          expect(options.maximumAge).toBe(120000);
+          optionsSeen.push(options);
           success({
             coords: { latitude: 32.7767, longitude: -96.797, accuracy: 50 },
             timestamp: Date.now()
@@ -671,6 +625,7 @@ describe('new tab render', () => {
     await app.refreshWeather();
 
     expect(planetWhenLocationWasRequested).toBe('HOTH');
+    expect(optionsSeen[0]).toMatchObject({ enableHighAccuracy: false, maximumAge: 120000 });
     expect(document.getElementById('planet').innerText).toBe('TATOOINE');
     const weatherUrl = new URL(fetchMock.calls.find((url) => url.includes('/v1/weather')));
     expect(weatherUrl.searchParams.get('lat')).toBe('32.78');
@@ -775,7 +730,7 @@ describe('new tab render', () => {
     await app.refreshWeather();
 
     expect(optionsSeen.map((options) => [options.enableHighAccuracy, options.maximumAge]))
-      .toEqual([[false, 600000], [false, 120000]]);
+      .toEqual([[false, 3600000], [false, 120000]]);
     expect(planetWhenFreshCheckStarted).toBe('TATOOINE');
     expect(fetchMock.calls.filter((url) => url.includes('/v1/weather'))).toHaveLength(2);
     expect(JSON.parse(localStorage.getItem(STORAGE_KEYS.cache)).weatherLocation.cell)
@@ -783,29 +738,7 @@ describe('new tab render', () => {
   });
 
   test('a superseded background result cannot overwrite a setting change', async () => {
-    writeWeatherCache({
-      planetId: 'hoth',
-      planetClass: 'hoth',
-      planetName: 'Hoth',
-      headingPrefix: "IT'S LIKE",
-      headingSuffix: 'OUTSIDE',
-      message: 'Cold',
-      description: 'Ice',
-      lastUpdated: new Date().toISOString(),
-      lastUpdatedLabel: 'Last Updated: now',
-      freshUntil: new Date(Date.now() + 20 * 60 * 1000).toISOString(),
-      locationKey: 'auto',
-      locationName: 'Austin, TX',
-      weatherLocation: {
-        cell: '30.27,-97.74',
-        accuracyMeters: 50,
-        positionAt: new Date().toISOString()
-      },
-      language: 'en',
-      unit: 'fahrenheit',
-      timeOfDay: 'afternoon',
-      timeOfDayLabel: 'Afternoon'
-    });
+    writeWeatherCache(cachedHoth());
     installNavigator(globalThis.window, {
       language: 'en-US',
       onLine: true,
@@ -1054,7 +987,6 @@ describe('new tab render', () => {
   test('a rate limit uses the last-known weather instead of dropping valid traffic', async () => {
     seedLastKnownHoth();
     installFetchRouter([LOCALE_ROUTE, GEOCODE_ROUTE, { match: '/v1/weather', ok: false, status: 429 }]);
-    document.getElementById('planet').innerText = 'HOTH';
 
     await app.refreshWeather();
 
@@ -1064,6 +996,8 @@ describe('new tab render', () => {
     const telemetry = JSON.parse(localStorage.getItem(STORAGE_KEYS.telemetry));
     expect(telemetry.errors).toBe(1);
     expect(telemetry.offlineFallbacks).toBe(1);
+    // location resolved, so this is a weather failure, not a location one
+    expect(telemetry.errorsSeen).toEqual(['auto_fetch']);
   });
 
   test('a client error stays visible instead of masking a broken release', async () => {
@@ -1075,9 +1009,18 @@ describe('new tab render', () => {
 
     expect(document.getElementById('LastUpdated').innerText).not.toContain('Sensors offline');
     expect(document.getElementById('message').innerText).toBe('Unable to retrieve weather data right now.');
+    // the old planet is cleared rather than left looking like today's weather
+    expect(document.getElementById('planet').innerText).toBe('');
     const telemetry = JSON.parse(localStorage.getItem(STORAGE_KEYS.telemetry));
     expect(telemetry.errors).toBe(1);
     expect(telemetry.offlineFallbacks).toBe(0);
+
+    // nothing on screen is a reading, so a unit toggle has to fetch, not re-render
+    const fetchMock = installFetchRouter([LOCALE_ROUTE, WEATHER_OK, GEOCODE_ROUTE]);
+    await app.handleTempToggle();
+    expect(fetchMock.calls.filter((url) => url.includes('/v1/weather'))).toHaveLength(1);
+    expect(document.getElementById('planet').innerText).toBe('TATOOINE');
+    expect(document.querySelector('#message .temp-toggle').textContent).toBe('32\u00B0C');
   });
 
   test('a network failure with no status keeps the signal-lost experience', async () => {
@@ -1125,14 +1068,14 @@ describe('new tab render', () => {
     await app.refreshWeather({ isNewTab: false });
 
     expect(registered.filter((type) => type === 'online')).toHaveLength(1);
-    expect(document.getElementById('LastUpdated').innerText).toContain('Sensors offline');
+    expect(document.getElementById('message').innerText).toContain('Sensors offline');
 
     installFetchRouter([LOCALE_ROUTE, WEATHER_OK, GEOCODE_ROUTE]);
     globalThis.window.dispatchEvent(new globalThis.window.Event('online'));
     await flushAsync();
 
     expect(document.getElementById('planet').innerText).toBe('TATOOINE');
-    expect(document.getElementById('LastUpdated').innerText).not.toContain('Sensors offline');
+    expect(document.getElementById('message').innerText).not.toContain('Sensors offline');
   });
 
   // Austin's planet under a Tokyo request is worse than showing nothing known.
@@ -1272,6 +1215,311 @@ describe('new tab render', () => {
     const telemetry = JSON.parse(localStorage.getItem(STORAGE_KEYS.telemetry));
     expect(telemetry.tabs).toBe(1);
     expect(telemetry.cacheHits).toBe(0);
+  });
+
+  test('a live load fills the heading, the observation time and the place name', async () => {
+    installFetchRouter([LOCALE_ROUTE, WEATHER_OK, {
+      match: '/v1/locations/reverse',
+      json: { location: { name: 'Round Rock', state: 'Texas', country: 'US' } }
+    }]);
+
+    await app.refreshWeather();
+
+    expect(document.getElementById('center1Text').innerText).toBe(LOCALE_MESSAGES.center_heading_prefix.message);
+    expect(document.getElementById('center3Text').innerText).toBe(LOCALE_MESSAGES.center_heading_suffix.message);
+    // the reverse-geocoded place wins over the weather station's own name
+    expect(document.getElementById('locationLabel').innerText)
+      .toBe(LOCALE_MESSAGES.location_display.message.replace('$1', 'Round Rock, TX'));
+    const lastUpdated = document.getElementById('LastUpdated').innerText;
+    expect(lastUpdated).not.toBe(LOCALE_MESSAGES.last_updated_placeholder.message);
+    expect(lastUpdated).toMatch(/\d{1,2}:\d{2}/);
+
+    const cached = JSON.parse(localStorage.getItem(STORAGE_KEYS.cache));
+    expect(cached).toMatchObject({ planetId: 'tatooine', tempF: 90, tempC: 32, locationName: 'Round Rock, TX' });
+    expect(cached).not.toHaveProperty('stale');
+  });
+
+  test('a failed place lookup does not fail the weather', async () => {
+    // no reverse route: that request rejects like an unreachable network
+    installFetchRouter([LOCALE_ROUTE, WEATHER_OK]);
+
+    await app.refreshWeather();
+
+    expect(document.getElementById('planet').innerText).toBe('TATOOINE');
+    expect(document.getElementById('locationLabel').innerText).toContain('Austin, TX');
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEYS.telemetry)).errors).toBe(0);
+  });
+
+  test('a reading the backend served stale is cached as stale', async () => {
+    installFetchRouter([LOCALE_ROUTE, GEOCODE_ROUTE, {
+      match: '/v1/weather',
+      json: { ...WEATHER_OK.json, stale: true, cacheStatus: 'stale-upstream-error' }
+    }]);
+
+    await app.refreshWeather();
+
+    // the flag is what makes the next tab re-check after 15 minutes instead of an hour
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEYS.cache)).stale).toBe(true);
+  });
+
+  test.each([
+    ['no Retry-After', undefined, 120, 180],
+    ['a Retry-After shorter than the floor', '1', 30, 45],
+    ['a Retry-After longer than the ceiling', '86400', 1800, 2700],
+    ['a Retry-After inside the bounds', '600', 600, 900]
+  ])('a 429 with %s backs every tab off for a bounded, jittered time', async (_label, retryAfter, minSeconds, maxSeconds) => {
+    installFetchRouter([LOCALE_ROUTE, GEOCODE_ROUTE, {
+      match: '/v1/weather',
+      ok: false,
+      status: 429,
+      headers: retryAfter === undefined ? {} : { 'Retry-After': retryAfter }
+    }]);
+    const before = Date.now();
+
+    await app.refreshWeather();
+
+    const waitSeconds = (Number(localStorage.getItem(STORAGE_KEYS.backendRetryAt)) - before) / 1000;
+    expect(waitSeconds).toBeGreaterThanOrEqual(minSeconds);
+    expect(waitSeconds).toBeLessThanOrEqual(maxSeconds + 1);
+
+    // the next new tab honours it without calling the backend at all
+    const fetchMock = installFetchRouter([LOCALE_ROUTE, WEATHER_OK, GEOCODE_ROUTE]);
+    await app.refreshWeather();
+    expect(fetchMock.calls.some((url) => url.includes('/v1/weather'))).toBe(false);
+  });
+
+  test('a client error does not start a backoff', async () => {
+    installFetchRouter([LOCALE_ROUTE, GEOCODE_ROUTE, { match: '/v1/weather', ok: false, status: 400 }]);
+    await app.refreshWeather();
+    expect(localStorage.getItem(STORAGE_KEYS.backendRetryAt)).toBeNull();
+  });
+
+  describe('blocked location', () => {
+    let locationCalls = 0;
+    let openedUrls = [];
+
+    beforeEach(() => {
+      locationCalls = 0;
+      openedUrls = [];
+      globalThis.browser.tabs = { create: ({ url }) => openedUrls.push(url) };
+      installNavigator(globalThis.window, {
+        language: 'en-US',
+        onLine: true,
+        geolocation: {
+          getCurrentPosition(_success, error) {
+            locationCalls += 1;
+            error({ code: 1, message: 'User denied Geolocation' });
+          }
+        }
+      });
+    });
+
+    test('skips the retry, records one geolocation failure and offers a city', async () => {
+      installFetchRouter([LOCALE_ROUTE, WEATHER_OK, GEOCODE_ROUTE]);
+
+      await app.refreshWeather();
+
+      expect(locationCalls).toBe(1);
+      const telemetry = JSON.parse(localStorage.getItem(STORAGE_KEYS.telemetry));
+      expect(telemetry.errors).toBe(1);
+      expect(telemetry.offlineFallbacks).toBe(1);
+      expect(telemetry.errorsSeen).toEqual(['geolocation']);
+
+      const label = document.getElementById('locationLabel');
+      expect(label.textContent).toBe(`${LOCALE_MESSAGES.location_blocked_label.message} \u00B7 `
+        + LOCALE_MESSAGES.location_blocked_choose_city.message);
+
+      label.querySelector('.locationLabel__action').click();
+      expect(openedUrls).toEqual(['chrome-extension://test/public/options.html#location']);
+    });
+
+    test('a later successful render puts the plain location label back', async () => {
+      installFetchRouter([LOCALE_ROUTE, WEATHER_OK, GEOCODE_ROUTE]);
+      await app.refreshWeather();
+      expect(document.querySelector('.locationLabel__action')).not.toBeNull();
+
+      installNavigator(globalThis.window, {
+        language: 'en-US',
+        onLine: true,
+        geolocation: {
+          getCurrentPosition(success) {
+            success({
+              coords: { latitude: AUSTIN.latitude, longitude: AUSTIN.longitude, accuracy: 50 },
+              timestamp: Date.now()
+            });
+          }
+        }
+      });
+      await app.refreshWeather({ isNewTab: false });
+
+      expect(document.getElementById('planet').innerText).toBe('TATOOINE');
+      expect(document.querySelector('.locationLabel__action')).toBeNull();
+      expect(document.getElementById('locationLabel').innerText).toContain('Austin');
+    });
+  });
+
+  describe('location that cannot be found', () => {
+    const NOT_FOUND_TEXT = `${LOCALE_MESSAGES.location_not_found_label.message} \u00B7 `
+      + LOCALE_MESSAGES.location_blocked_choose_city.message;
+
+    function failLocation(code, { onLine = true } = {}) {
+      installNavigator(globalThis.window, {
+        language: 'en-US',
+        onLine,
+        geolocation: { getCurrentPosition(_success, error) { error({ code, message: 'failed' }); } }
+      });
+    }
+
+    beforeEach(() => {
+      installFetchRouter([LOCALE_ROUTE, WEATHER_OK, GEOCODE_ROUTE]);
+    });
+
+    test.each([['timeout', 3], ['unavailable position', 2]])('a %s offers a city', async (_label, code) => {
+      failLocation(code);
+
+      await app.refreshWeather();
+
+      expect(document.getElementById('message').innerText).toBe(LOCALE_MESSAGES.offline_random_planet.message);
+      expect(document.getElementById('locationLabel').textContent).toBe(NOT_FOUND_TEXT);
+    });
+
+    test('a browser with no geolocation API offers a city', async () => {
+      globalThis.navigator = { language: 'en-US', onLine: true };
+
+      await app.refreshWeather();
+
+      expect(document.getElementById('locationLabel').textContent).toBe(NOT_FOUND_TEXT);
+    });
+
+    test('a browser that claims to be offline is offered a city too', async () => {
+      // onLine is false on some VPNs that work fine, and no 'online' event follows there
+      failLocation(3, { onLine: false });
+
+      await app.refreshWeather();
+
+      expect(document.getElementById('message').innerText).toBe(LOCALE_MESSAGES.offline_random_planet.message);
+      expect(document.getElementById('locationLabel').textContent).toBe(NOT_FOUND_TEXT);
+    });
+
+    test('last-known weather keeps its own location label', async () => {
+      seedLastKnownHoth({ locationName: 'Oslo, NO' });
+      failLocation(3);
+
+      await app.refreshWeather();
+
+      expect(document.getElementById('planet').innerText).toBe('HOTH');
+      expect(document.querySelector('.locationLabel__action')).toBeNull();
+      expect(document.getElementById('locationLabel').innerText).toContain('Oslo, NO');
+    });
+
+    test('a weather failure after the location resolved does not blame the location', async () => {
+      installFetchRouter([LOCALE_ROUTE, GEOCODE_ROUTE, { match: '/v1/weather', error: new TypeError('Failed to fetch') }]);
+
+      await app.refreshWeather();
+
+      expect(document.getElementById('message').innerText).toBe(LOCALE_MESSAGES.offline_random_planet.message);
+      expect(document.querySelector('.locationLabel__action')).toBeNull();
+    });
+
+    test.each([['blocked', 1], ['not_found', 3]])('the link reports reason %s through the worker before leaving', async (reason, code) => {
+      const order = [];
+      const sendMessage = createSpy(() => {
+        order.push('event');
+        return Promise.resolve({ ok: true });
+      });
+      globalThis.chrome = {
+        runtime: { ...globalThis.browser.runtime, sendMessage },
+        tabs: { create: () => order.push('settings') }
+      };
+      const realTrack = Moderok.track;
+      Moderok.track = createSpy();
+      failLocation(code);
+
+      try {
+        await app.refreshWeather();
+        document.querySelector('.locationLabel__action').click();
+        await flushAsync();
+
+        expect(sendMessage.calls).toEqual([[{
+          type: 'track-event',
+          name: 'settings_opened',
+          properties: { surface: 'location_prompt', reason }
+        }]]);
+        expect(order).toEqual(['event', 'settings']);
+        expect(Moderok.track.calls.filter(([name]) => name === 'settings_opened')).toEqual([]);
+      } finally {
+        Moderok.track = realTrack;
+        delete globalThis.chrome;
+      }
+    });
+  });
+
+  test('the new tab reports uncaught errors, including one raised as the first render starts', async () => {
+    const realTrack = Moderok.track;
+    Moderok.track = createSpy();
+    resetTelemetryForTests();
+    installFetchRouter([LOCALE_ROUTE, WEATHER_OK, GEOCODE_ROUTE]);
+
+    // the first thing a render reads, so this fires inside the opening refreshWeather()
+    const realGetItem = localStorage.getItem;
+    let fired = false;
+    localStorage.getItem = (key) => {
+      if (key === STORAGE_KEYS.language && !fired) {
+        fired = true;
+        const event = new globalThis.window.Event('unhandledrejection');
+        event.reason = new TypeError('secret city');
+        event.reason.stack = '';
+        globalThis.window.dispatchEvent(event);
+      }
+      return realGetItem(key);
+    };
+
+    globalThis.__SWW_SKIP_INIT__ = false;
+    try {
+      // a query makes a second copy of the module, which runs its page start-up
+      await import('../app.js?init');
+      await flushAsync();
+
+      expect(fired).toBe(true);
+      expect(Moderok.track.calls.filter(([name]) => name === 'page_error')).toEqual([
+        ['page_error', { page: 'newtab', kind: 'unhandledrejection', errorName: 'TypeError', source: '' }]
+      ]);
+      expect(document.getElementById('planet').innerText).toBe('TATOOINE');
+    } finally {
+      globalThis.__SWW_SKIP_INIT__ = true;
+      Moderok.track = realTrack;
+      resetTelemetryForTests();
+    }
+  });
+
+  test('a location timeout that recovers on retry renders weather and records no failure', async () => {
+    let calls = 0;
+    installNavigator(globalThis.window, {
+      language: 'en-US',
+      onLine: true,
+      geolocation: {
+        getCurrentPosition(success, error) {
+          calls += 1;
+          if (calls === 1) {
+            error({ code: 3, message: 'Timeout expired' });
+            return;
+          }
+          success({
+            coords: { latitude: AUSTIN.latitude, longitude: AUSTIN.longitude, accuracy: 50 },
+            timestamp: Date.now()
+          });
+        }
+      }
+    });
+    installFetchRouter([LOCALE_ROUTE, WEATHER_OK, GEOCODE_ROUTE]);
+
+    await app.refreshWeather();
+
+    expect(document.getElementById('planet').innerText).toBe('TATOOINE');
+    const telemetry = JSON.parse(localStorage.getItem(STORAGE_KEYS.telemetry));
+    expect(telemetry.errors).toBe(0);
+    expect(telemetry.locationRetries).toBe(1);
+    expect(document.querySelector('.locationLabel__action')).toBeNull();
   });
 });
 
@@ -1432,12 +1680,34 @@ describe('passport rendering on the success path', () => {
     expect(counter.rebuilds).toBe(1);
   });
 
-  test('an unreadable stamp list cannot undo a render that already succeeded', () => {
+  test('a passport failure cannot undo a render that already succeeded', () => {
     installDom(PASSPORT_MARKUP);
     const localization = createLocalizationMock({});
 
-    // applyWeatherToUi runs inside refreshWeather's try, so a throwing read here used
-    // to repaint an already-successful fetch as the offline fallback.
+    // applyWeatherToUi and persistSuccessfulWeather run inside refreshWeather's try, so a
+    // throw from the passport used to repaint a successful fetch as the offline fallback.
+    // Breaking the grid itself leaves app.js's own guards as the only thing in the way.
+    let gridWrites = 0;
+    Object.defineProperty(document.getElementById('passportGrid'), 'innerHTML', {
+      configurable: true,
+      set() {
+        gridWrites += 1;
+        throw new Error('DOM failure');
+      }
+    });
+
+    expect(() => app.applyWeatherToUi(viewModelFor('hoth'), localization)).not.toThrow();
+    expect(() => app.persistSuccessfulWeather(viewModelFor('hoth'), localization)).not.toThrow();
+
+    // both calls reached the broken passport, and the render and the stamp still landed
+    expect(gridWrites).toBe(2);
+    expect(document.getElementById('planet').innerText).toBe('HOTH');
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEYS.visitedPlanets))).toEqual(['hoth']);
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEYS.cache)).planetId).toBe('hoth');
+  });
+
+  test('an unreadable stamp list reads as nothing visited', () => {
+    installDom(PASSPORT_MARKUP);
     const realGetItem = localStorage.getItem.bind(localStorage);
     localStorage.getItem = (key) => {
       if (key === STORAGE_KEYS.visitedPlanets) {
@@ -1447,12 +1717,13 @@ describe('passport rendering on the success path', () => {
     };
 
     try {
-      expect(() => app.applyWeatherToUi(viewModelFor('hoth'), localization)).not.toThrow();
-      expect(() => app.persistSuccessfulWeather(viewModelFor('hoth'), localization)).not.toThrow();
+      app.applyWeatherToUi(viewModelFor('hoth'), createLocalizationMock({}));
     } finally {
       localStorage.getItem = realGetItem;
     }
 
     expect(document.getElementById('planet').innerText).toBe('HOTH');
+    expect(document.querySelectorAll('.passport-stamp.visited')).toHaveLength(0);
+    expect(document.querySelectorAll('.passport-stamp.locked')).toHaveLength(13);
   });
 });
