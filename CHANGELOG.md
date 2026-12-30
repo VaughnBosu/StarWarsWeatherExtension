@@ -156,3 +156,15 @@
 - improved analytics reliability, and added setup and page error tracking
 - the uninstall survey is now a short page hosted by Moderok
 - tests now run on every pull request
+
+# v3.0
+- redesigned setup, settings and the popup
+- the search bar is on by default for new installs and no longer asks for your browsing history
+- history suggestions are now a separate option
+- added pinned links, so you can put your own links on the new tab
+- added a setting to turn off the hyperspace animation (off by default if your device reduces motion)
+- added a button for Kessillion, a daily Star Wars trivia game, which you can close
+- added Slides and Classroom to the Google apps launcher
+- Ahch-To now also appears on cool, overcast days
+- fixed the search bar and menus disappearing when the weather fails to load
+- updated localization strings (EN + ES + zh_TW)

@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { formatMessage, invalidateLocalizationCache, loadLocalization } from '../i18n.js';
-import { createFetchMock } from './testUtils.js';
+import { readFileSync } from 'fs';
+import { join } from 'path';
+import { applyTranslations, formatMessage, invalidateLocalizationCache, loadLocalization } from '../i18n.js';
+import { createFetchMock, createLocalizationMock, installDom, teardownDom } from './testUtils.js';
+
+const EXTENSION_ORIGIN = 'chrome-extension://test/';
 
 const realFetch = globalThis.fetch;
 const realBrowser = globalThis.browser;
@@ -10,7 +14,7 @@ beforeEach(() => {
   invalidateLocalizationCache();
   globalThis.browser = {
     runtime: {
-      getURL: (path) => `chrome-extension://test/${path}`
+      getURL: (path) => `${EXTENSION_ORIGIN}${path}`
     }
   };
   delete globalThis.chrome;
@@ -74,19 +78,22 @@ describe('loadLocalization', () => {
     expect(globalThis.fetch.calls.length).toBe(1);
   });
 
-  test('invalidateLocalizationCache forces reload', async () => {
+  test('invalidating one language reloads that one and leaves the others cached', async () => {
     globalThis.fetch = createFetchMock([
       { json: { greeting: { message: 'Hi' } } },
-      { json: { greeting: { message: 'Hola' } } }
+      { json: { greeting: { message: 'Hola' } } },
+      { json: { greeting: { message: 'Hello' } } }
     ]);
 
     const first = await loadLocalization('en');
+    await loadLocalization('es');
     invalidateLocalizationCache('en');
     const second = await loadLocalization('en');
 
     expect(first).not.toBe(second);
-    expect(second.getMessage('greeting')).toBe('Hola');
-    expect(globalThis.fetch.calls.length).toBe(2);
+    expect(second.getMessage('greeting')).toBe('Hello');
+    expect((await loadLocalization('es')).getMessage('greeting')).toBe('Hola');
+    expect(globalThis.fetch.calls.length).toBe(3);
   });
 
   test('falls back to default locale on failure', async () => {
@@ -99,6 +106,13 @@ describe('loadLocalization', () => {
     expect(localization.language).toBe('en');
     expect(localization.getMessage('greeting')).toBe('Hello');
     expect(globalThis.fetch.calls.length).toBe(2);
+  });
+
+  test('rejects when English itself cannot be loaded', async () => {
+    globalThis.fetch = createFetchMock([{ ok: false, status: 404 }]);
+
+    await expect(loadLocalization('en')).rejects.toThrow('Failed to load locale file: 404');
+    expect(globalThis.fetch.calls.length).toBe(1);
   });
 
   test('returns empty string for missing keys', async () => {
@@ -119,17 +133,72 @@ describe('loadLocalization', () => {
     expect(globalThis.fetch.calls.length).toBe(0);
   });
 
+  // served from the repo, so a language whose folder is missing or misnamed fails here
   test.each([
-    ['en', '_locales/en/messages.json', 'en'],
-    ['es-MX', '_locales/es/messages.json', 'es'],
-    ['ZH', '_locales/zh_TW/messages.json', 'zh'],
-    ['zh-Hant-TW', '_locales/zh_TW/messages.json', 'zh'],
-    ['fr', '_locales/en/messages.json', 'en'],
-    [undefined, '_locales/en/messages.json', 'en']
-  ])('language %s loads %s', async (requested, path, language) => {
-    globalThis.fetch = createFetchMock([{ json: { greeting: { message: 'x' } } }]);
+    ['en', 'en', 'en'],
+    ['es-MX', 'es', 'es'],
+    ['ZH', 'zh_TW', 'zh'],
+    ['zh-Hant-TW', 'zh_TW', 'zh'],
+    ['fr', 'en', 'en'],
+    [undefined, 'en', 'en']
+  ])('language %s loads the bundled %s messages', async (requested, folder, language) => {
+    const bundled = (path) => JSON.parse(readFileSync(join(import.meta.dir, '..', '..', path), 'utf8'));
+    globalThis.fetch = async (url) => ({ ok: true, json: async () => bundled(url.slice(EXTENSION_ORIGIN.length)) });
+
     const localization = await loadLocalization(requested);
-    expect(String(globalThis.fetch.calls[0])).toEndWith(path);
+
     expect(localization.language).toBe(language);
+    expect(localization.getMessage('popup_all_settings'))
+      .toBe(bundled(`_locales/${folder}/messages.json`).popup_all_settings.message);
+  });
+
+  // Chrome has no `browser`, and only the new tab loads the polyfill that adds it
+  test('works through chrome.runtime when there is no browser global', async () => {
+    globalThis.chrome = globalThis.browser;
+    delete globalThis.browser;
+    globalThis.fetch = createFetchMock([{ json: { greeting: { message: 'Hello' } } }]);
+
+    expect((await loadLocalization('en')).getMessage('greeting')).toBe('Hello');
+    expect(globalThis.fetch.calls).toEqual([`${EXTENSION_ORIGIN}_locales/en/messages.json`]);
+  });
+});
+
+describe('applyTranslations', () => {
+  afterEach(teardownDom);
+
+  test('fills each kind of marked element, the tab title and the page language', () => {
+    installDom(`
+      <p data-i18n="text"></p>
+      <div data-i18n-html="html"></div>
+      <input data-i18n-placeholder="placeholder">
+      <button data-i18n-aria-label="label"></button>
+    `);
+
+    applyTranslations(createLocalizationMock({
+      text: '1 < 2 & <b>plain</b>',
+      html: 'By <a href="https://example.com">me</a>',
+      placeholder: 'City',
+      label: 'Close',
+      title: 'Settings'
+    }, 'zh'), { titleKey: 'title' });
+
+    expect(document.querySelector('p').textContent).toBe('1 < 2 & <b>plain</b>');
+    expect(document.querySelector('div a').textContent).toBe('me');
+    expect(document.querySelector('input').getAttribute('placeholder')).toBe('City');
+    expect(document.querySelector('button').getAttribute('aria-label')).toBe('Close');
+    expect(document.title).toBe('Settings');
+    // `zh` alone would let the browser pick Simplified Chinese glyphs
+    expect(document.documentElement.lang).toBe('zh-TW');
+  });
+
+  test('a missing message keeps the label and title already in the markup', () => {
+    installDom('<button data-i18n-aria-label="missing" aria-label="Back"></button>');
+    document.title = 'Tour the Galaxy';
+
+    applyTranslations(createLocalizationMock({}, 'es'), { titleKey: 'missing' });
+
+    expect(document.querySelector('button').getAttribute('aria-label')).toBe('Back');
+    expect(document.title).toBe('Tour the Galaxy');
+    expect(document.documentElement.lang).toBe('es');
   });
 });

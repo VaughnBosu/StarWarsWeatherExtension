@@ -79,9 +79,14 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       sendResponse([]);
       return true;
     }
-    chrome.history.search({ text: message.query, maxResults: 10, startTime: 0 })
-      .then((results) => sendResponse(results))
-      .catch(() => sendResponse([]));
+    // Once the permission is given back, a worker still running keeps chrome.history, and
+    // calling it throws.
+    try {
+      chrome.history.search({ text: message.query, maxResults: 10, startTime: 0 })
+        .then((results) => sendResponse(results), () => sendResponse([]));
+    } catch {
+      sendResponse([]);
+    }
     return true;
   }
 
@@ -100,7 +105,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
 
-  // From a page that is navigating away or closing, where the SDK would lose the event.
+  // From a page that is navigating away or closing, where the SDK gets one unconfirmed send.
   // The page sends it itself on `ok: false`, so that must mean the SDK never got it.
   if (message.type === 'track-event') {
     if (!isTrackableEvent(message.name, message.properties)) {

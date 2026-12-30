@@ -26,6 +26,9 @@
   "location_display_unknown": {
     "message": "目前顯示的天氣地區：你所在的地區"
   },
+  "newtab_loading": {
+    "message": "正在載入天氣…"
+  },
   "last_updated_placeholder": {
     "message": "上次更新：--"
   },
@@ -108,7 +111,7 @@
     "message": "阿克托"
   },
   "planet_ahchTo_summary": {
-    "message": "$1，這是個狂風驟起的$2"
+    "message": "$1，這是個陰沉的$2"
   },
   "planet_ahchTo_description": {
     "message": "第一座絕地聖殿，藏身於無盡海洋之中"
@@ -170,47 +173,56 @@
   "search_placeholder": {
     "message": "搜尋或輸入網址"
   },
-  "popup_newtab_title": {
-    "message": "新分頁元素"
-  },
-  "popup_newtab_hint": {
-    "message": "選擇要在新分頁上顯示的元素。"
-  },
-  "popup_show_search_bar": {
-    "message": "顯示搜尋列"
-  },
-  "popup_show_shortcuts": {
-    "message": "顯示捷徑"
-  },
-  "popup_show_google_apps": {
-    "message": "顯示 Google 應用程式"
+  "popup_show_history_suggestions": {
+    "message": "來自瀏覽記錄的建議"
   },
   "google_apps_button_label": {
     "message": "Google 應用程式"
   },
+  "popup_show_hyperspace": {
+    "message": "明亮快速的超空間動畫"
+  },
   "popup_show_extras_hyperspace": {
-    "message": "超空間跳躍時顯示搜尋列與捷徑"
+    "message": "超空間動畫時顯示搜尋列和連結"
   },
-  "popup_permission_denied_search": {
-    "message": "需要授權。請再次開啟此選項以重新要求權限。"
+  "popup_pinned_title": {
+    "message": "釘選連結"
   },
-  "popup_permission_denied_shortcuts": {
-    "message": "需要授權。請再次開啟此選項以重新要求權限。"
+  "popup_pinned_url_label": {
+    "message": "網址"
+  },
+  "popup_pinned_name_label": {
+    "message": "名稱（選填）"
+  },
+  "popup_pinned_add": {
+    "message": "新增"
+  },
+  "popup_pinned_remove": {
+    "message": "移除"
+  },
+  "popup_pinned_remove_label": {
+    "message": "移除 $1"
+  },
+  "popup_pinned_added": {
+    "message": "已新增 $1。"
+  },
+  "popup_pinned_removed": {
+    "message": "已移除 $1。"
+  },
+  "popup_pinned_invalid": {
+    "message": "請輸入網址，例如 example.com。"
+  },
+  "popup_pinned_duplicate": {
+    "message": "這個連結已經釘選。"
+  },
+  "popup_pinned_full": {
+    "message": "最多可釘選 $1 個連結。請先移除一個再新增。"
+  },
+  "popup_pinned_save_failed": {
+    "message": "無法儲存釘選連結。請再試一次。"
   },
   "popup_title": {
     "message": "星際大戰天氣"
-  },
-  "popup_settings_kicker": {
-    "message": "偏好設定"
-  },
-  "popup_subtitle": {
-    "message": "依喜好調整新分頁：單位、語言、位置與介面元素。"
-  },
-  "popup_units_title": {
-    "message": "溫度單位"
-  },
-  "popup_units_hint": {
-    "message": "選擇你偏好的溫度單位。"
   },
   "units_fahrenheit_label": {
     "message": "華氏"
@@ -242,35 +254,14 @@
   "tour_back": {
     "message": "返回"
   },
-  "tour_keyboard_hint": {
-    "message": "使用 ← → 切換星球"
-  },
   "tour_time_of_day_label": {
     "message": "時段"
   },
-  "popup_language_title": {
-    "message": "語言"
-  },
-  "popup_language_hint": {
-    "message": "翻譯內容可能不盡完美。"
-  },
-  "popup_language_report": {
-    "message": "發現翻譯錯誤嗎？歡迎<a href=\"https://github.com/vaughnbosu/StarWarsWeatherExtension/issues/new?title=Translation+issue&body=Language%3A%20%0AWhere%20it%20appears%3A%20%0AWhat%20it%20says%3A%20%0ASuggested%20fix%3A%20\" target=\"_blank\" rel=\"noopener\">回報問題</a>。"
-  },
-  "language_english_label": {
-    "message": "🇺🇸 English"
-  },
-  "language_spanish_label": {
-    "message": "🇪🇸 Español"
-  },
   "popup_links_title": {
-    "message": "保持聯繫"
+    "message": "關於"
   },
   "popup_manual_location_title": {
-    "message": "手動設定位置"
-  },
-  "popup_manual_location_hint": {
-    "message": "如果位置存取遭到封鎖，可以搜尋城市（例如「Paris」或「Paris, FR」），再從結果中選擇。"
+    "message": "城市"
   },
   "popup_manual_location_placeholder": {
     "message": "城市或「城市, 國家」"
@@ -278,203 +269,185 @@
   "popup_manual_location_search": {
     "message": "搜尋"
   },
-  "popup_manual_location_clear": {
-    "message": "使用目前位置"
-  },
   "popup_manual_location_searching": {
     "message": "搜尋中…"
   },
   "popup_manual_location_no_results": {
-    "message": "找不到符合的城市。"
-  },
-  "popup_manual_location_error": {
-    "message": "無法取得城市資料。請再試一次。"
-  },
-  "popup_manual_location_selected": {
-    "message": "手動位置已設為 $1。"
+    "message": "找不到這個城市。請檢查拼字，或試試附近較大的城市。"
   },
   "popup_manual_location_auto": {
-    "message": "目前使用自動定位。"
+    "message": "目前使用你的位置。"
   },
   "popup_link_rate": {
-    "message": "喜歡這個擴充功能嗎？歡迎到 <a href=\"https://chrome.google.com/webstore/detail/star-wars-weather/hjphhbgleggdljkdlmlblbamlnkmdgag\" target=\"_blank\" rel=\"noopener\">Chrome 線上應用程式商店</a> 給它評分。"
+    "message": "留下評分"
   },
   "popup_link_bug": {
-    "message": "發現錯誤了嗎？請到 <a href=\"https://github.com/vaughnbosu/StarWarsWeatherExtension/issues\" target=\"_blank\" rel=\"noopener\">GitHub</a> 回報問題。"
+    "message": "回報問題"
   },
   "popup_link_source": {
-    "message": "瀏覽<a href=\"https://github.com/vaughnbosu/StarWarsWeatherExtension\" target=\"_blank\" rel=\"noopener\">原始碼</a>，或閱讀<a href=\"./FAQ.html\" target=\"_blank\" rel=\"noopener\">常見問題</a>。"
+    "message": "原始碼"
   },
   "popup_link_author": {
     "message": "由 <a href=\"https://www.github.com/vaughnbosu\" target=\"_blank\" rel=\"noopener\">vwbosu</a> 製作，靈感來自 <a href=\"https://www.tomscott.com/weather/starwars/\" target=\"_blank\" rel=\"noopener\">Tom Scott</a>。"
   },
+  "popup_all_settings": {
+    "message": "所有設定"
+  },
+  "popup_link_faq": {
+    "message": "常見問題"
+  },
+  "popup_link_history": {
+    "message": "我的瀏覽記錄會怎麼處理"
+  },
+  "popup_link_translation": {
+    "message": "回報翻譯錯誤"
+  },
+  "popup_link_coffee": {
+    "message": "請我喝杯咖啡"
+  },
   "popup_link_survey": {
-    "message": "填寫簡短的<a href=\"https://forms.gle/NdQuhGarp7cKoZTp7\" target=\"_blank\" rel=\"noopener\">問卷</a>，或<a href=\"https://www.buymeacoffee.com/vaughnbosu\" target=\"_blank\" rel=\"noopener\">請我喝杯咖啡</a>。"
+    "message": "填寫問卷"
   },
-  "onboarding_welcome_title": {
-    "message": "歡迎使用星際大戰天氣"
+  "onboarding_start_hot": {
+    "message": "天氣熱的時候，"
   },
-  "onboarding_welcome_subtitle": {
-    "message": "你的新分頁將顯示對應星際大戰星球的天氣狀況。讓我們開始設定吧。"
+  "onboarding_start_rain": {
+    "message": "下雨的時候，"
   },
-  "onboarding_welcome_cta": {
-    "message": "開始設定"
+  "onboarding_start_snow": {
+    "message": "下雪的時候，"
   },
-  "onboarding_location_title": {
-    "message": "要如何取得你的天氣資訊？"
+  "onboarding_start_planet": {
+    "message": "你的新分頁就是$1。"
   },
-  "onboarding_location_subtitle": {
-    "message": "選擇擴充功能判斷你所在位置的方式。"
-  },
-  "onboarding_location_auto_label": {
+  "onboarding_use_location": {
     "message": "使用我的位置"
   },
-  "onboarding_location_auto_hint": {
-    "message": "自動偵測你的位置"
+  "onboarding_type_city": {
+    "message": "輸入我的城市"
   },
-  "onboarding_location_manual_label": {
-    "message": "搜尋城市"
+  "onboarding_press_allow": {
+    "message": "請在瀏覽器剛跳出的視窗按「允許」。"
   },
-  "onboarding_location_manual_hint": {
-    "message": "輸入城市名稱來設定你的位置"
+  "onboarding_type_city_instead": {
+    "message": "改成輸入城市"
   },
-  "onboarding_auto_detecting": {
-    "message": "正在偵測你的位置…"
+  "onboarding_blocked": {
+    "message": "你的位置被封鎖了。"
   },
-  "onboarding_auto_success": {
-    "message": "已找到位置：$1"
+  "onboarding_failed": {
+    "message": "找不到你的位置。"
   },
-  "onboarding_auto_error": {
-    "message": "我們無法存取你的位置，定位服務可能已停用。"
+  "onboarding_which_city": {
+    "message": "你在哪個城市？"
   },
-  "onboarding_auto_retry": {
-    "message": "再試一次"
+  "onboarding_city": {
+    "message": "城市"
   },
-  "onboarding_auto_switch_manual": {
-    "message": "改為選擇城市"
+  "onboarding_unblock": {
+    "message": "如何解除封鎖"
   },
-  "onboarding_troubleshoot_toggle": {
-    "message": "如何啟用定位服務"
+  "onboarding_try_again": {
+    "message": "重新定位"
   },
-  "onboarding_troubleshoot_chrome_title": {
-    "message": "在 Chrome 中："
+  "onboarding_skip": {
+    "message": "略過"
   },
-  "onboarding_troubleshoot_chrome_steps": {
-    "message": "依序前往「設定」>「隱私權和安全性」>「網站設定」>「位置」，然後啟用「網站可以要求取得你的位置資訊」。"
-  },
-  "onboarding_troubleshoot_mac_title": {
-    "message": "在 macOS 上："
-  },
-  "onboarding_troubleshoot_mac_steps": {
-    "message": "開啟「系統設定」>「隱私權與安全性」>「定位服務」，確認定位服務已開啟，且已勾選 Google Chrome。"
-  },
-  "onboarding_troubleshoot_windows_title": {
-    "message": "在 Windows 上："
-  },
-  "onboarding_troubleshoot_windows_steps": {
-    "message": "開啟「設定」>「隱私權」>「位置」，並確認已開啟位置存取權。"
-  },
-  "onboarding_manual_search_placeholder": {
-    "message": "城市或「城市, 國家」"
-  },
-  "onboarding_manual_search_btn": {
-    "message": "搜尋"
-  },
-  "onboarding_manual_no_results": {
-    "message": "找不到符合的城市，請換個關鍵字試試。"
-  },
-  "onboarding_manual_error": {
-    "message": "無法搜尋城市。請再試一次。"
-  },
-  "onboarding_manual_searching": {
-    "message": "搜尋中…"
-  },
-  "onboarding_back_to_choices": {
+  "onboarding_back": {
     "message": "返回"
   },
-  "onboarding_prefs_title": {
-    "message": "設定你的偏好"
+  "onboarding_no_match": {
+    "message": "找不到「$1」。請檢查拼字，或試試附近較大的城市。"
   },
-  "onboarding_prefs_subtitle": {
-    "message": "自訂你的新分頁體驗。"
+  "onboarding_search_error": {
+    "message": "城市搜尋目前無法使用，請過一分鐘再試。"
   },
-  "onboarding_prefs_units_label": {
-    "message": "溫度單位"
+  "onboarding_change_city": {
+    "message": "更換城市"
   },
-  "onboarding_prefs_search_label": {
-    "message": "顯示搜尋列"
+  "onboarding_found_snowing": {
+    "message": "$1正在下雪，所以你的星球是$2。"
   },
-  "onboarding_prefs_search_hint": {
-    "message": "在新分頁中加入搜尋列"
+  "onboarding_found_freezing": {
+    "message": "$1冷到結冰，所以你的星球是$2。"
   },
-  "onboarding_prefs_shortcuts_label": {
-    "message": "顯示捷徑"
+  "onboarding_found_raining": {
+    "message": "$1正在下雨，所以你的星球是$2。"
   },
-  "onboarding_prefs_shortcuts_hint": {
-    "message": "在新分頁中顯示你最常造訪的網站"
+  "onboarding_found_foggy": {
+    "message": "$1起霧了，所以你的星球是$2。"
   },
-  "onboarding_prefs_google_apps_label": {
-    "message": "顯示 Google 應用程式"
+  "onboarding_found_stormy": {
+    "message": "$1風雨很大，所以你的星球是$2。"
   },
-  "onboarding_prefs_google_apps_hint": {
-    "message": "在新分頁中顯示 Google 應用程式啟動器"
+  "onboarding_found_overcast": {
+    "message": "$1是陰天，所以你的星球是$2。"
   },
-  "onboarding_prefs_continue": {
-    "message": "繼續"
+  "onboarding_found_windy": {
+    "message": "$1風很大，所以你的星球是$2。"
   },
-  "onboarding_permission_denied": {
-    "message": "需要授權。請再次開啟此選項以重新要求權限。"
+  "onboarding_found_dusty": {
+    "message": "$1沙塵很大，所以你的星球是$2。"
   },
-  "onboarding_done_title": {
-    "message": "一切就緒！"
+  "onboarding_found_warm": {
+    "message": "$1溫暖又晴朗，所以你的星球是$2。"
   },
-  "onboarding_done_subtitle": {
-    "message": "開啟新分頁，看看你的星際大戰天氣吧。"
+  "onboarding_found_muggy": {
+    "message": "$1又濕又悶，所以你的星球是$2。"
   },
-  "onboarding_done_location_auto": {
-    "message": "使用你目前的位置"
+  "onboarding_found_hazy": {
+    "message": "$1灰濛濛的，所以你的星球是$2。"
   },
-  "onboarding_done_location_manual": {
-    "message": "顯示 $1 的天氣"
+  "onboarding_found_chilly": {
+    "message": "$1有點冷，所以你的星球是$2。"
   },
-  "onboarding_done_units": {
-    "message": "單位：$1"
+  "onboarding_found_mild": {
+    "message": "$1天氣很舒服，所以你的星球是$2。"
   },
-  "onboarding_done_search_on": {
-    "message": "搜尋列：開啟"
+  "onboarding_found_hot": {
+    "message": "$1很熱，所以你的星球是$2。"
   },
-  "onboarding_done_search_off": {
-    "message": "搜尋列：關閉"
+  "onboarding_found_scorching": {
+    "message": "$1熱得要命，所以你的星球是$2。"
   },
-  "onboarding_done_shortcuts_on": {
-    "message": "捷徑：開啟"
+  "onboarding_found_no_city": {
+    "message": "外面就像$1一樣。"
   },
-  "onboarding_done_shortcuts_off": {
-    "message": "捷徑：關閉"
+  "onboarding_no_weather": {
+    "message": "$1的天氣還沒載入。"
   },
-  "onboarding_done_google_apps_on": {
-    "message": "Google 應用程式：開啟"
+  "onboarding_no_weather_no_city": {
+    "message": "你的天氣還沒載入。"
   },
-  "onboarding_done_google_apps_off": {
-    "message": "Google 應用程式：關閉"
+  "onboarding_skipped": {
+    "message": "你還沒選擇城市。"
   },
-  "onboarding_done_hint": {
-    "message": "你隨時可以在擴充功能設定中變更這些選項。"
+  "onboarding_skipped_later": {
+    "message": "之後可以在「設定」中選擇。"
   },
-  "onboarding_done_cta": {
-    "message": "開啟新分頁"
+  "onboarding_units_label": {
+    "message": "溫度"
   },
-  "onboarding_troubleshoot_faq_link": {
-    "message": "如需詳細步驟，請參閱<a href=\"./FAQ.html#location-services\" target=\"_blank\" rel=\"noopener\">完整常見問題</a>。"
+  "onboarding_show": {
+    "message": "在我的新分頁顯示"
   },
-  "onboarding_done_bookmarks_tip": {
-    "message": "看不到書籤列嗎？按下 Ctrl+Shift+B（Mac 為 Cmd+Shift+B）即可顯示。<a href=\"./FAQ.html#bookmarks\" target=\"_blank\" rel=\"noopener\">瞭解詳情</a>"
+  "onboarding_search_bar": {
+    "message": "搜尋列"
   },
-  "onboarding_done_faq_link": {
-    "message": "有任何疑問嗎？請參閱<a href=\"./FAQ.html\" target=\"_blank\" rel=\"noopener\">常見問題</a>，瞭解 Chrome 頁尾、天氣更新等相關提示。"
+  "onboarding_sites": {
+    "message": "最常造訪的網站"
   },
-  "language_chinese_label": {
-    "message": "🇹🇼 繁體中文"
+  "onboarding_sites_refused": {
+    "message": "需要你允許"
+  },
+  "onboarding_google_apps": {
+    "message": "Google 應用程式"
+  },
+  "onboarding_open": {
+    "message": "開啟我的新分頁"
+  },
+  "onboarding_language_label": {
+    "message": "語言"
   },
   "explore_menu_label": {
     "message": "探索"
@@ -491,6 +464,18 @@
   "passport_hint": {
     "message": "當當地天氣符合某個星球時，即可解鎖戳章。"
   },
+  "passport_trivia": {
+    "message": "熟悉這些星球嗎？來玩今天的 Kessillion（英文）"
+  },
+  "trivia_link": {
+    "message": "玩今天的 Kessillion"
+  },
+  "kessillion_line": {
+    "message": "七題星際大戰問答（英文）"
+  },
+  "kessillion_close": {
+    "message": "隱藏這個按鈕"
+  },
   "passport_close": {
     "message": "關閉"
   },
@@ -499,51 +484,6 @@
   },
   "passport_stamp_locked": {
     "message": "尚未解鎖 $1"
-  },
-  "planet_reason_hoth_snow": {
-    "message": "符合：下雪 → 霍斯"
-  },
-  "planet_reason_hoth_cold": {
-    "message": "符合：氣溫 ≤ 32°F → 霍斯"
-  },
-  "planet_reason_kamino_rain": {
-    "message": "符合：下雨／暴風雨 → 卡米諾"
-  },
-  "planet_reason_endor_fog": {
-    "message": "符合：霧 → 恩多"
-  },
-  "planet_reason_bespin_wind": {
-    "message": "符合：風速 ≥ 35 mph → 貝斯平"
-  },
-  "planet_reason_scarif_tropical": {
-    "message": "符合：70–85°F 晴朗 → 斯卡里夫"
-  },
-  "planet_reason_dagobah_humid": {
-    "message": "符合：濕度 ≥ 93% 且炎熱 → 達哥巴"
-  },
-  "planet_reason_ahchTo_squall": {
-    "message": "符合：颮（強陣風）→ 阿克托"
-  },
-  "planet_reason_geonosis_sandstorm": {
-    "message": "符合：沙塵 → 吉諾西斯"
-  },
-  "planet_reason_nevarro_ash": {
-    "message": "符合：火山灰 / 煙霧 / 霾 → 內瓦羅"
-  },
-  "planet_reason_naboo_chilly": {
-    "message": "符合：33–54°F → 納布"
-  },
-  "planet_reason_coruscant_mild": {
-    "message": "符合：55–79°F → 科洛桑"
-  },
-  "planet_reason_coruscant_default": {
-    "message": "符合：預設條件 → 科洛桑"
-  },
-  "planet_reason_tatooine_hot": {
-    "message": "符合：80–95°F → 塔圖因"
-  },
-  "planet_reason_mustafar_scorching": {
-    "message": "符合：氣溫 ≥ 96°F → 穆斯塔法"
   },
   "passport_requirement_label": {
     "message": "條件"
@@ -561,13 +501,13 @@
     "message": "風速 35 mph 以上"
   },
   "passport_requirement_scarif": {
-    "message": "$1–$2 且天氣晴朗"
+    "message": "$1–$2 且天氣晴朗或大致晴朗"
   },
   "passport_requirement_dagobah": {
-    "message": "濕度 93% 以上，且高於 $1"
+    "message": "$1 以上，且濕度 93% 以上"
   },
   "passport_requirement_ahchTo": {
-    "message": "突發的強陣風（颮）"
+    "message": "颮（強陣風），或白天 $1–$2 且陰天"
   },
   "passport_requirement_geonosis": {
     "message": "沙塵暴或揚塵"

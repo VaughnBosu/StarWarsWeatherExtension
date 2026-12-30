@@ -44,6 +44,13 @@ export function installDom(html = '') {
   return window;
 }
 
+/** Answers the device's reduced-motion query for the current test DOM. */
+export function setReducedMotion(reduce) {
+  globalThis.window.matchMedia = (query) => ({
+    matches: reduce && query === '(prefers-reduced-motion: reduce)'
+  });
+}
+
 export function teardownDom() {
   delete globalThis.window;
   delete globalThis.document;

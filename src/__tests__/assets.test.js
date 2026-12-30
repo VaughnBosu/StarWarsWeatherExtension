@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync, readdirSync, statSync } from 'fs';
 import { join } from 'path';
+import { HYPERSPACE_VIDEO_PATH } from '../config.js';
 import { PLANET_RULES } from '../planets.js';
 
 const ASSET_DIR = join(import.meta.dir, '..', '..', 'public', 'assets');
@@ -77,14 +78,35 @@ describe('optimized bundled assets', () => {
     expect(totalBytes).toBeLessThan(150 * 1024);
   });
 
-  test('the optimized hyperspace clip stays below its package budget', () => {
-    const path = join(ASSET_DIR, 'hyperspace.mp4');
-    const header = readFileSync(path).subarray(0, 12);
+  // it plays only after a weather-cache miss, so most new tabs should never fetch it
+  test('the hyperspace clip is an MP4 under 6 MB that the new tab page does not load itself', () => {
+    const clip = readFileSync(join(ASSET_DIR, '..', '..', HYPERSPACE_VIDEO_PATH));
     const indexHtml = readFileSync(join(ASSET_DIR, '..', 'index.html'), 'utf8');
 
-    expect(header.subarray(4, 8).toString('ascii')).toBe('ftyp');
-    expect(statSync(path).size).toBeLessThan(6 * 1024 * 1024);
+    expect(clip.subarray(4, 8).toString('ascii')).toBe('ftyp');
+    expect(clip.length).toBeLessThan(6 * 1024 * 1024);
     expect(indexHtml).not.toMatch(/<video\b/i);
     expect(indexHtml).not.toContain('hyperspace.mp4');
+  });
+});
+
+describe('planet scenes', () => {
+  const SCENES = PLANET_RULES.flatMap((planet) => Object.values(planet.backgrounds));
+  const css = (name) => readFileSync(join(ASSET_DIR, '..', name), 'utf8');
+
+  // app.js and tourPage.js show a scene by class name alone, so a missing rule is a blank page
+  test.each(['index.css', 'tour.css'])('%s shows every scene its own picture', (name) => {
+    const pictures = Object.fromEntries(
+      [...css(name).matchAll(/^\.(\w+)\s*\{[^}]*?url\("\/public\/assets\/(\w+)\.webp"\)/gm)]
+        .map(([, scene, picture]) => [scene, picture])
+    );
+    expect(pictures).toEqual(Object.fromEntries(SCENES.map((scene) => [scene, scene])));
+  });
+
+  // the settings and setup pages build the picture's path and pick colors from the scene's name
+  test('every scene has a picture and settings page colors', () => {
+    const files = readdirSync(ASSET_DIR);
+    expect(SCENES.filter((scene) => !files.includes(`${scene}.webp`))).toEqual([]);
+    expect(SCENES.filter((scene) => !css('theme.css').includes(`[data-scene="${scene}"] { --ground:`))).toEqual([]);
   });
 });

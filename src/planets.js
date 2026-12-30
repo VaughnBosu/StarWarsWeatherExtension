@@ -1,3 +1,5 @@
+const BESPIN_WIND_MPH = 35;
+
 const PLANET_RULES = [
   {
     id: 'hoth',
@@ -22,19 +24,31 @@ const PLANET_RULES = [
   },
   {
     // Ahead of Bespin on purpose: squalls are high-wind events, so Bespin's
-    // wind >= 35 rule would otherwise swallow every squall report.
+    // wind >= 35 rule would otherwise swallow every squall report. The overcast
+    // trigger still yields to Bespin through its own wind check. Its band straddles
+    // Naboo and Coruscant on purpose, so neither is shown all season, and it is
+    // daytime only because the night artwork is too dark for such a common reading.
     id: 'ahchTo',
     name: 'Ahch-To',
     backgrounds: { day: 'ahchTo', night: 'ahchToNight' },
-    requirement: { key: 'passport_requirement_ahchTo' },
-    predicate: ({ weatherMain }) => weatherMain === 'Squall'
+    requirement: { key: 'passport_requirement_ahchTo', tempsF: [40, 64] },
+    predicate: ({ tempF, weatherMain, weatherDescription, windSpeedMph, isDaytime }) => {
+      if (weatherMain === 'Squall') {
+        return true;
+      }
+      return isDaytime === true
+        && weatherMain === 'Clouds'
+        && weatherDescription.toLowerCase().includes('overcast')
+        && tempF >= 40 && tempF <= 64
+        && windSpeedMph < BESPIN_WIND_MPH;
+    }
   },
   {
     id: 'bespin',
     name: 'Bespin',
     backgrounds: { day: 'bespin', night: 'bespinNight' },
     requirement: { key: 'passport_requirement_bespin' },
-    predicate: ({ windSpeedMph }) => windSpeedMph >= 35
+    predicate: ({ windSpeedMph }) => windSpeedMph >= BESPIN_WIND_MPH
   },
   {
     // Behind Bespin on purpose: sandstorms are wind-driven and would steal the
@@ -121,7 +135,10 @@ function explainMatch(rule, context = {}) {
     case 'endor':
       return 'planet_reason_endor_fog';
     case 'ahchTo':
-      return 'planet_reason_ahchTo_squall';
+      if (weatherMain === 'Squall') {
+        return 'planet_reason_ahchTo_squall';
+      }
+      return 'planet_reason_ahchTo_overcast';
     case 'bespin':
       return 'planet_reason_bespin_wind';
     case 'geonosis':

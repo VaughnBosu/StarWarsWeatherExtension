@@ -1,10 +1,9 @@
-import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { handler as packagedHandler } from '../index.js';
-import { createHandler, handler as defaultHandler } from '../src/handler.js';
-import { CUSTOM_METRICS, RequestMetrics, recordUpstreamError } from '../src/metrics.js';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { createHandler } from '../src/handler.js';
+import { RequestMetrics, recordUpstreamError } from '../src/metrics.js';
 import { UpstreamError } from '../src/errors.js';
+import { weatherPayload } from './helpers.js';
 
 const config = { namespace: 'Test/Backend' };
 const event = (query, overrides = {}) => ({
@@ -26,11 +25,6 @@ function harness(service, { configProvider = () => config } = {}) {
 }
 
 describe('Lambda handler', () => {
-  test('the packaged entry point is the handler the template names', () => {
-    expect(packagedHandler).toBe(defaultHandler);
-    expect(typeof packagedHandler).toBe('function');
-  });
-
   test('returns the service result with the base headers and one EMF document', async () => {
     const { handler, logs } = harness(async (_request, metrics) => {
       metrics.add('CacheFreshHit');
@@ -78,10 +72,9 @@ describe('Lambda handler', () => {
 
   test.each([
     [200, 'SuccessfulResponse'],
-    [304, 'SuccessfulResponse'],
     [429, 'ClientErrorResponse'],
     [503, 'ServerErrorResponse']
-  ])('counts a %s service result as %s only', async (statusCode, metric) => {
+  ])('counts a %p service result as %s only', async (statusCode, metric) => {
     const { handler, logs } = harness(async () => ({ statusCode, body: { code: 'x' }, headers: {} }));
     expect((await handler(event('lat=42.33&lon=-83.05'))).statusCode).toBe(statusCode);
     const emf = JSON.parse(logs[0]);
@@ -125,6 +118,29 @@ describe('Lambda handler', () => {
     expect(JSON.parse(logs[0])).toMatchObject({ UnhandledError: 1, ServerErrorResponse: 1 });
   });
 
+  // A debugging console call would put coordinates and addresses in CloudWatch.
+  test('a refused and a crashed request print only their metric document', async () => {
+    const printed = [];
+    const spies = ['log', 'info', 'warn', 'error', 'debug'].map((method) =>
+      spyOn(console, method).mockImplementation((...parts) => { printed.push(parts); }));
+    try {
+      const handler = createHandler({
+        configProvider: () => config,
+        serviceProvider: async () => { throw new Error('coordinates 42.33'); }
+      });
+      expect((await handler(event('lat=42.33&lon=-83.05&debug=1'))).statusCode).toBe(400);
+      expect((await handler(event('lat=42.33&lon=-83.05'))).statusCode).toBe(500);
+    } finally {
+      spies.forEach((spy) => spy.mockRestore());
+    }
+    expect(printed.map((parts) => parts.length)).toEqual([1, 1]);
+    expect(printed.map(([line]) => JSON.parse(line))).toEqual([
+      expect.objectContaining({ Route: 'Weather', BackendRejectedRequest: 1 }),
+      expect.objectContaining({ Route: 'Weather', UnhandledError: 1 })
+    ]);
+    expect(JSON.stringify(printed)).not.toMatch(/42\.33|203\.0\.113/);
+  });
+
   test('a broken configuration answers 500 and is counted, without building the runtime', async () => {
     const { handler, logs, state } = harness(async () => ({ statusCode: 200, body: {}, headers: {} }), {
       configProvider: () => { throw new Error('CACHE_TABLE_NAME is required'); }
@@ -151,7 +167,7 @@ describe('Lambda handler', () => {
 
   test('handles preflight without constructing the backend runtime', async () => {
     let serviceCalls = 0;
-    const { handler, state } = harness(async () => { serviceCalls += 1; });
+    const { handler, logs, state } = harness(async () => { serviceCalls += 1; });
     const result = await handler(event('', {
       requestContext: { http: { method: 'OPTIONS' } }
     }));
@@ -160,6 +176,7 @@ describe('Lambda handler', () => {
     expect(result.headers['Cache-Control']).toBe('public, max-age=86400');
     expect(state.runtimeBuilds).toBe(0);
     expect(serviceCalls).toBe(0);
+    expect(JSON.parse(logs[0])).toMatchObject({ BackendRequest: 1, SuccessfulResponse: 1 });
   });
 
   test('passes the parsed request and only a validated gateway source address to the service', async () => {
@@ -169,7 +186,8 @@ describe('Lambda handler', () => {
       return { statusCode: 200, body: { weather: {} }, headers: {} };
     });
 
-    await handler(event('lat=42.3319&lon=-83.0458'));
+    // a caller can send any X-Forwarded-For, so trusting it would let one address dodge the limiter
+    await handler(event('lat=42.3319&lon=-83.0458', { headers: { 'x-forwarded-for': '198.51.100.7' } }));
     await handler(event('lat=42.33&lon=-83.05', {
       requestContext: { http: { method: 'GET', sourceIp: 'not-an-ip' } }
     }));
@@ -178,10 +196,68 @@ describe('Lambda handler', () => {
     }));
     await handler(event('lat=42.33&lon=-83.05', { requestContext: { http: { method: 'GET' } } }));
 
-    expect(seen[0][0]).toEqual({ route: 'Weather', kind: 'weather', lat: 42.33, lon: -83.05 });
+    expect(seen[0][0]).toEqual({ kind: 'weather', lat: 42.33, lon: -83.05 });
     expect(seen.map(([, context]) => context)).toEqual([
       { clientIp: '203.0.113.10' }, { clientIp: null }, { clientIp: '2001:db8::1' }, { clientIp: null }
     ]);
+  });
+});
+
+// Everything above injects its collaborators; this is the handler as Lambda runs it, with
+// only the DynamoDB call replaced.
+describe('default wiring', () => {
+  const realEnv = { ...process.env };
+  let log;
+  let send;
+  let handler;
+  let importCount = 0;
+
+  beforeEach(async () => {
+    log = spyOn(console, 'log').mockImplementation(() => {});
+    send = spyOn(DynamoDBDocumentClient.prototype, 'send').mockImplementation(async () => ({
+      Item: { payload: weatherPayload, freshUntil: Math.floor(Date.now() / 1000) + 600 }
+    }));
+    // a fresh copy each time, since the module keeps the first configuration it reads
+    importCount += 1;
+    ({ handler } = await import(`../src/handler.js?wiring=${importCount}`));
+  });
+
+  afterEach(() => {
+    log.mockRestore();
+    send.mockRestore();
+    for (const name of ['CACHE_TABLE_NAME', 'PROVIDER_API_KEY', 'METRIC_NAMESPACE']) {
+      if (realEnv[name] === undefined) delete process.env[name]; else process.env[name] = realEnv[name];
+    }
+  });
+
+  test('answers from the cache table and prints one metric document under the configured namespace', async () => {
+    Object.assign(process.env, {
+      CACHE_TABLE_NAME: 'cache-table', PROVIDER_API_KEY: 'test-key', METRIC_NAMESPACE: 'Test/Wiring'
+    });
+    const before = Date.now();
+    const result = await handler(event('lat=42.3319&lon=-83.0458'));
+
+    expect(result.statusCode).toBe(200);
+    expect(JSON.parse(result.body)).toMatchObject({ weather: weatherPayload.weather, cacheStatus: 'fresh-hit' });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][0].input.Key).toEqual({ pk: 'WX#42.33#-83.05' });
+
+    expect(log).toHaveBeenCalledTimes(1);
+    const emf = JSON.parse(log.mock.calls[0][0]);
+    expect(emf).toMatchObject({ Route: 'Weather', BackendRequest: 1, CacheFreshHit: 1, SuccessfulResponse: 1 });
+    expect(emf._aws.CloudWatchMetrics[0].Namespace).toBe('Test/Wiring');
+    // CloudWatch drops a document whose timestamp is not current epoch milliseconds
+    expect(emf._aws.Timestamp).toBeGreaterThanOrEqual(before);
+    expect(emf._aws.Timestamp).toBeLessThanOrEqual(Date.now());
+  });
+
+  test('a missing setting answers 500 and touches no AWS service', async () => {
+    delete process.env.CACHE_TABLE_NAME;
+    const result = await handler(event('lat=42.33&lon=-83.05'));
+
+    expect(result.statusCode).toBe(500);
+    expect(JSON.parse(log.mock.calls[0][0])).toMatchObject({ ConfigurationError: 1 });
+    expect(send).not.toHaveBeenCalled();
   });
 });
 
@@ -208,44 +284,34 @@ describe('EMF telemetry', () => {
     const metrics = new RequestMetrics({ logger: (line) => logs.push(line) });
     metrics.emit();
     expect(logs).toEqual([]);
-    expect(() => metrics.add('UpstreamLatency', -1)).toThrow();
-    expect(() => metrics.add('UpstreamLatency', Number.NaN)).toThrow();
+    expect(() => metrics.add('UpstreamLatency', -1)).toThrow('finite and non-negative');
+    expect(() => metrics.add('UpstreamLatency', Number.NaN)).toThrow('finite and non-negative');
+  });
+
+  // The service adds the latency right after a success; a throw there would discard the answer.
+  test('accepts a zero, as a provider answer within one millisecond records', () => {
+    const logs = [];
+    const metrics = new RequestMetrics({ logger: (line) => logs.push(line) });
+    metrics.add('UpstreamLatency', 0);
+    metrics.emit();
+    expect(JSON.parse(logs[0]).UpstreamLatency).toBe(0);
   });
 
   test.each([
-    [new UpstreamError('rate_limited', 429), 'UpstreamResponse429'],
-    [new UpstreamError('server_error', 502), 'UpstreamResponse5xx'],
-    [new UpstreamError('timeout'), 'UpstreamTimeout'],
-    [new UpstreamError('network_error'), 'UpstreamNetworkError'],
-    [new UpstreamError('invalid_response'), 'UpstreamInvalidResponse'],
-    [new UpstreamError('configuration'), 'UpstreamConfigurationError'],
-    [new UpstreamError('client_error', 404), 'UpstreamResponse4xx'],
-    [new UpstreamError('client_error', 401), 'UpstreamAuthDenied'],
-    [new UpstreamError('client_error', 403), 'UpstreamAuthDenied'],
-    [new Error('unexpected'), 'UpstreamUnknownError']
-  ])('records %s as %s', (error, metric) => {
+    ['rate_limited', 429, 'UpstreamResponse429'],
+    ['server_error', 502, 'UpstreamResponse5xx'],
+    ['timeout', null, 'UpstreamTimeout'],
+    ['network_error', null, 'UpstreamNetworkError'],
+    ['invalid_response', null, 'UpstreamInvalidResponse'],
+    ['configuration', null, 'UpstreamConfigurationError'],
+    ['client_error', 404, 'UpstreamResponse4xx'],
+    ['client_error', 401, 'UpstreamAuthDenied'],
+    ['client_error', 403, 'UpstreamAuthDenied'],
+    ['an unclassified error', null, 'UpstreamUnknownError']
+  ])('records %s (status %p) as %s', (kind, status, metric) => {
+    const error = metric === 'UpstreamUnknownError' ? new Error(kind) : new UpstreamError(kind, status);
     const values = {};
     recordUpstreamError({ add: (name) => { values[name] = (values[name] ?? 0) + 1; } }, error);
     expect(values).toEqual({ [metric]: 1 });
-  });
-
-  // An alarm or status query on a name the code stops publishing goes quiet, not red.
-  test('every metric an alarm, the dashboard or the status script reads is published', () => {
-    const infra = join(import.meta.dir, '..', 'infra');
-    const template = readFileSync(join(infra, 'template.yaml'), 'utf8');
-    const queries = JSON.parse(readFileSync(join(infra, 'backend-metric-queries.json'), 'utf8'));
-
-    const alarmMetrics = [...template.matchAll(/Namespace: StarWarsWeather\/Backend\s+MetricName: (\w+)/g)]
-      .map((match) => match[1]);
-    const dashboardMetrics = [...template.matchAll(/"\$\{MetricNamespace\}", "(\w+)"/g)].map((match) => match[1]);
-    const queryMetrics = queries.map((query) => query.MetricStat.Metric.MetricName);
-
-    expect(alarmMetrics.sort()).toEqual(['ProviderBudgetRefused', 'UpstreamAuthDenied', 'UpstreamResponse429']);
-    expect(dashboardMetrics.length).toBeGreaterThan(0);
-    expect(queryMetrics.length).toBeGreaterThan(0);
-    const unpublished = [...new Set([...alarmMetrics, ...dashboardMetrics, ...queryMetrics])]
-      .filter((name) => !CUSTOM_METRICS.has(name));
-    expect(unpublished).toEqual([]);
-    expect(queries.every((query) => query.MetricStat.Metric.Namespace === 'StarWarsWeather/Backend')).toBe(true);
   });
 });

@@ -136,7 +136,11 @@ async function requestJsonOnce(url, timeoutMs) {
 
     try {
       return await response.json();
-    } catch {
+    } catch (error) {
+      // Only this means bad JSON: a body can also stall into the timeout or be cut off.
+      if (error?.name !== 'SyntaxError') {
+        throw error;
+      }
       throw new BackendRequestError('Weather service returned invalid JSON', {
         code: 'invalid_response'
       });
@@ -146,7 +150,8 @@ async function requestJsonOnce(url, timeoutMs) {
       throw error;
     }
 
-    if (controller.signal.aborted || error?.name === 'AbortError') {
+    // Not the error's name: Firefox also calls a reset connection an AbortError.
+    if (controller.signal.aborted) {
       throw new BackendRequestError('Weather service request timed out', {
         code: 'timeout',
         retryable: true
@@ -179,9 +184,9 @@ function requestJson(url, timeoutMs = BACKEND_REQUEST_TIMEOUT_MS) {
   return request;
 }
 
-function parseIsoTimestamp(value, label) {
+function parseObservedAt(value) {
   if (typeof value !== 'string' || !Number.isFinite(Date.parse(value))) {
-    throw new BackendRequestError(`Weather service returned an invalid ${label}`, {
+    throw new BackendRequestError('Weather service returned an invalid observation time', {
       code: 'invalid_response'
     });
   }
@@ -253,10 +258,8 @@ export async function getWeather(latitude, longitude) {
 
   return {
     weather: validateWeatherPayload(payload.weather),
-    observedAt: parseIsoTimestamp(payload.observedAt, 'observation time'),
-    freshUntil: parseIsoTimestamp(payload.freshUntil, 'freshness time'),
+    observedAt: parseObservedAt(payload.observedAt),
     stale: payload.stale === true,
-    cacheStatus: typeof payload.cacheStatus === 'string' ? payload.cacheStatus : 'unknown',
     location: normalizeLocation(payload.location)
   };
 }
@@ -305,10 +308,18 @@ export function normalizeLocationQuery(query) {
   return normalized;
 }
 
+/**
+ * The text a search is sent as. The backend refuses tabs and line breaks, but one pasted
+ * between words means a space.
+ */
+export function buildLocationSearchText(query) {
+  return normalizeLocationQuery(typeof query === 'string' ? query.replace(/[\t\r\n]/g, ' ') : query);
+}
+
 export async function searchLocations(query) {
   let normalizedQuery;
   try {
-    normalizedQuery = normalizeLocationQuery(query);
+    normalizedQuery = buildLocationSearchText(query);
   } catch (error) {
     // A one-letter or unsupported query cannot match any place; that is "no results",
     // not a service failure, so the popup/onboarding do not show an outage message.

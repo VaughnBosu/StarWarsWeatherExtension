@@ -1,4 +1,5 @@
 import { getShowGoogleApps } from './storage.js';
+import { recordGoogleAppsOpened } from './telemetry.js';
 
 export const GOOGLE_APPS = Object.freeze([
   { name: 'Gmail', url: 'https://mail.google.com/', icon: '/public/assets/google/gmail.png' },
@@ -9,6 +10,8 @@ export const GOOGLE_APPS = Object.freeze([
   { name: 'Photos', url: 'https://photos.google.com/', icon: '/public/assets/google/photos.png' },
   { name: 'Docs', url: 'https://docs.google.com/', icon: '/public/assets/google/docs.png' },
   { name: 'Sheets', url: 'https://docs.google.com/spreadsheets/', icon: '/public/assets/google/sheets.png' },
+  { name: 'Slides', url: 'https://docs.google.com/presentation/', icon: '/public/assets/google/slides.png' },
+  { name: 'Classroom', url: 'https://classroom.google.com/', icon: '/public/assets/google/classroom.png' },
   { name: 'News', url: 'https://news.google.com/', icon: '/public/assets/google/news.png' },
   { name: 'Translate', url: 'https://translate.google.com/', icon: '/public/assets/google/translate.png' },
   { name: 'Meet', url: 'https://meet.google.com/', icon: '/public/assets/google/meet.png' },
@@ -60,19 +63,15 @@ function renderAppLinks(panel) {
     const icon = document.createElement('div');
     icon.className = 'google-apps-icon';
 
-    if (app.icon) {
-      const img = document.createElement('img');
-      img.src = app.icon;
-      img.alt = '';
-      img.loading = 'lazy';
-      img.addEventListener('error', () => {
-        img.remove();
-        appendInitialFallback(icon, app.name);
-      });
-      icon.appendChild(img);
-    } else {
+    const img = document.createElement('img');
+    img.src = app.icon;
+    img.alt = '';
+    img.loading = 'lazy';
+    img.addEventListener('error', () => {
+      img.remove();
       appendInitialFallback(icon, app.name);
-    }
+    });
+    icon.appendChild(img);
 
     const label = document.createElement('span');
     label.className = 'google-apps-label';
@@ -116,6 +115,7 @@ export function initGoogleApps({ launcher, localization } = {}) {
   function openPanel() {
     panel.classList.remove('hidden');
     button.setAttribute('aria-expanded', 'true');
+    recordGoogleAppsOpened();
   }
 
   function closePanel() {
@@ -163,9 +163,6 @@ export function initGoogleApps({ launcher, localization } = {}) {
       document.removeEventListener('click', onDocumentClick);
       document.removeEventListener('keydown', onKeyDown);
       closePanel();
-    },
-    openPanel,
-    closePanel,
-    isOpen
+    }
   };
 }

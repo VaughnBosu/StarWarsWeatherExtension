@@ -1,619 +1,498 @@
+/* Setup. Colours, type and controls it shares with settings, the popup and the FAQ are in theme.css. */
 :root {
-    color-scheme: dark;
-    --bg: radial-gradient(circle at 20% 20%, #1b2131, #05070d 65%);
-    --surface: rgba(15, 21, 32, 0.92);
-    --surface-alt: rgba(29, 39, 58, 0.85);
-    --border: rgba(255, 255, 255, 0.08);
-    --accent: #ffe066;
-    --accent-strong: #ffd43b;
-    --text-primary: #f5f7ff;
-    --text-muted: #aab3c6;
-    --success: #66d9a0;
-    --warning: #ff8c66;
+    /* how far across the shade behind the options runs */
+    --reach: 56%;
+    --headline-size: clamp(2.75rem, min(6.4vw, 14.5vh), 7rem);
 }
 
-* {
-    box-sizing: border-box;
-}
-
-html {
-    background: var(--bg);
-}
+[data-scene="scarif"] { --reach: 78%; }
 
 body {
-    margin: 0;
-    font-family: "Open Sans", sans-serif;
-    font-size: 15px;
-    background: url('./assets/background.webp') center / cover no-repeat fixed;
-    color: var(--text-primary);
-    min-height: 100vh;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 24px;
+    background: var(--ground);
+    color: var(--ink);
+    font: 500 1.125rem/1.4 var(--text);
 }
 
-.onboarding {
-    width: min(600px, 100%);
-    background: var(--surface);
-    border-radius: 16px;
-    padding: 32px 28px;
-    box-shadow: 0 18px 30px rgba(5, 7, 13, 0.6);
-    backdrop-filter: blur(12px);
-    border: 1px solid var(--border);
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 24px;
-}
+/* ---------- layout ---------- */
 
-.step-indicator {
-    display: flex;
-    gap: 10px;
-}
-
-.dot {
-    width: 10px;
-    height: 10px;
-    border-radius: 50%;
-    background: var(--border);
-    transition: background 0.3s ease;
-}
-
-.dot--active {
-    background: var(--accent);
-}
-
-.onboarding-step {
-    display: none;
-    flex-direction: column;
-    align-items: center;
-    gap: 20px;
-    width: 100%;
-    text-align: center;
-}
-
-.onboarding-step.step--active {
-    display: flex;
-    animation: fadeIn 0.3s ease;
-}
-
-@keyframes fadeIn {
-    from { opacity: 0; transform: translateY(8px); }
-    to { opacity: 1; transform: translateY(0); }
-}
-
-.onboarding__logo {
-    width: 140px;
-    height: 140px;
-    border-radius: 50%;
-    border: 3px solid var(--accent);
-    background: rgba(255, 255, 255, 0.1);
-    box-shadow: 0 0 20px rgba(255, 224, 102, 0.15);
-    object-fit: cover;
-}
-
-.onboarding__title {
-    margin: 0;
-    font-size: 22px;
-    font-weight: 700;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    color: var(--accent);
-}
-
-.onboarding__subtitle {
-    margin: 0;
-    font-size: 15px;
-    color: var(--text-muted);
-    line-height: 1.5;
-    max-width: 460px;
-}
-
-.language-selector {
-    display: flex;
-    gap: 12px;
-}
-
-.language-selector .radio-option {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 10px 16px;
-    border-radius: 10px;
-    border: 1px solid var(--border);
-    background: rgba(255, 255, 255, 0.04);
-    cursor: pointer;
-    transition: border-color 0.2s ease, background 0.2s ease;
-}
-
-.language-selector .radio-option:hover {
-    border-color: rgba(255, 255, 255, 0.16);
-    background: rgba(255, 255, 255, 0.08);
-}
-
-.language-selector input[type="radio"] {
-    accent-color: var(--accent);
-    width: 18px;
-    height: 18px;
-}
-
-.language-selector span {
-    font-weight: 600;
-}
-
-.onboarding__btn {
-    appearance: none;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    background: rgba(255, 255, 255, 0.04);
-    color: var(--text-primary);
-    padding: 12px 28px;
-    font-size: 15px;
-    font-weight: 700;
-    font-family: inherit;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    cursor: pointer;
-    transition: border-color 0.2s ease, background 0.2s ease, transform 0.1s ease;
-}
-
-.onboarding__btn:hover,
-.onboarding__btn:focus {
-    outline: none;
-    border-color: rgba(255, 255, 255, 0.16);
-    background: rgba(255, 255, 255, 0.08);
-}
-
-.onboarding__btn:active {
-    transform: translateY(1px);
-}
-
-.onboarding__btn--primary {
-    border-color: rgba(255, 224, 102, 0.4);
-    background: linear-gradient(135deg, rgba(255, 224, 102, 0.22), rgba(255, 196, 77, 0.4));
-}
-
-.onboarding__btn--primary:hover,
-.onboarding__btn--primary:focus {
-    border-color: rgba(255, 224, 102, 0.7);
-    background: linear-gradient(135deg, rgba(255, 224, 102, 0.35), rgba(255, 196, 77, 0.55));
-}
-
-.onboarding__btn--link {
-    appearance: none;
-    background: none;
-    border: none;
-    color: var(--accent);
-    font-size: 14px;
-    font-weight: 600;
-    font-family: inherit;
-    cursor: pointer;
-    padding: 4px 8px;
-    border-bottom: 1px solid transparent;
-    transition: border-color 0.2s ease;
-}
-
-.onboarding__btn--link:hover,
-.onboarding__btn--link:focus {
-    outline: none;
-    border-bottom-color: var(--accent-strong);
-}
-
-.location-choices {
+.page {
     display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 16px;
-    width: 100%;
+    grid-template: 1fr / minmax(0, 1fr);
+    min-height: 100vh;
+    min-height: 100dvh;
 }
 
-.location-choice {
-    appearance: none;
+.art {
+    grid-area: 1 / 1;
+    position: relative;
+    overflow: hidden;
+}
+
+.stage {
+    grid-area: 1 / 1;
+    position: relative;
+    z-index: 1;
     display: flex;
     flex-direction: column;
+    min-width: 0;
+}
+
+.stage::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background:
+        linear-gradient(to top right, var(--ground) 0%, color-mix(in srgb, var(--ground) 74%, transparent) 26%, transparent 60%),
+        linear-gradient(to top, color-mix(in srgb, var(--ground) calc(66% * var(--shade)), transparent), color-mix(in srgb, var(--ground) calc(46% * var(--shade)), transparent) 34%, transparent 62%),
+        linear-gradient(to bottom, color-mix(in srgb, var(--ground) 86%, transparent), color-mix(in srgb, var(--ground) 60%, transparent) 80px, color-mix(in srgb, var(--ground) 10%, transparent) 180px, transparent 260px);
+}
+
+/* ---------- pictures ---------- */
+
+.art__picture,
+.art__hyperspace {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: var(--crop, 50% 50%);
+    opacity: 0;
+    transition: opacity 0.75s ease;
+}
+
+.art__picture--on,
+.art__hyperspace--on {
+    opacity: 1;
+}
+
+.art__hyperspace {
+    transition-duration: 0.25s;
+}
+
+.art__hyperspace--leaving {
+    opacity: 0;
+    transition-duration: 0.5s;
+}
+
+.art--covered .art__picture {
+    transition: none;
+}
+
+/* where each picture is held, to keep its subject in frame and clear of the type */
+[data-picture="hoth"] {
+    --crop: 0% 100%;
+    transform: scale(1.2);
+    transform-origin: 0 100%;
+    /* the painting's own snow is cream; the page needs it to read as cold at a glance */
+    filter: grayscale(1) sepia(0.22) hue-rotate(170deg) saturate(1.2) brightness(1.04);
+}
+[data-picture="kamino"] { --crop: 60% 50%; }
+[data-picture="tatooine"] { --crop: 75% 50%; }
+[data-picture="naboo"] { --crop: 4% 90%; }
+/* off the bottom edge, which carries a copyright line */
+[data-picture="coruscant"] { transform: scale(1.06); transform-origin: 0 0; }
+
+/* ---------- top line ---------- */
+
+.top {
+    display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 28px 20px;
-    border-radius: 14px;
-    border: 1px solid var(--border);
-    background: var(--surface-alt);
-    color: var(--text-primary);
-    font-family: inherit;
-    cursor: pointer;
-    text-align: center;
-    transition: border-color 0.2s ease, background 0.2s ease, transform 0.15s ease;
+    gap: 16px 24px;
+    min-height: 80px;
+    padding: 18px var(--edge);
 }
 
-.location-choice:hover,
-.location-choice:focus {
+.top__name {
+    font: 600 1.375rem/1 var(--display);
+}
+
+/* ---------- words ---------- */
+
+.words {
+    margin-top: auto;
+    padding: 0 var(--edge) clamp(24px, 6vh, 60px);
+}
+
+.headline {
+    max-width: 22em;
+    font: 700 var(--headline-size)/0.98 var(--display);
+    font-stretch: condensed;
+    letter-spacing: -0.012em;
+    overflow-wrap: break-word;
+    text-shadow: 0 0 0.45em color-mix(in srgb, var(--ground) 70%, transparent);
+    text-wrap: balance;
+    text-autospace: normal;
+}
+
+.headline:focus-visible {
     outline: none;
-    border-color: rgba(255, 224, 102, 0.4);
-    background: rgba(29, 39, 58, 0.95);
-    transform: translateY(-2px);
 }
 
-.location-choice__icon {
-    line-height: 1;
-    color: var(--accent);
-}
-
-.location-choice__icon svg {
+.headline__line {
     display: block;
 }
 
-.location-choice__label {
-    font-size: 15px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-}
-
-.location-choice__hint {
-    font-size: 13px;
-    color: var(--text-muted);
-    line-height: 1.3;
-}
-
-.auto-location-status {
-    width: 100%;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 16px;
-}
-
-.status-message {
-    margin: 0;
-    font-size: 15px;
-    color: var(--text-muted);
-}
-
-.status-message--success {
-    color: var(--success);
+:lang(zh) .headline {
+    font-size: calc(var(--headline-size) * 0.74);
     font-weight: 600;
+    line-height: 1.22;
+    letter-spacing: 0;
 }
 
-.status-message--error {
-    color: var(--warning);
+/* balancing would move the words that stay the same from one idea to the next */
+[data-view="start"] .headline {
+    text-wrap: wrap;
 }
 
-.status-actions {
+/* whole sentences about a real place, so they run longer */
+[data-view="planet"] {
+    --headline-size: clamp(2.5rem, min(5.4vw, 11.5vh), 6rem);
+}
+
+.actions {
     display: flex;
-    gap: 12px;
     flex-wrap: wrap;
-    justify-content: center;
+    align-items: center;
+    gap: 14px 30px;
+    margin-top: clamp(20px, 4.4vh, 40px);
 }
 
-.spinner {
-    width: 28px;
-    height: 28px;
-    border: 3px solid var(--border);
-    border-top-color: var(--accent);
-    border-radius: 50%;
-    animation: spin 0.8s linear infinite;
+.button {
+    min-height: 64px;
+    padding: 12px 34px;
+    border-radius: 32px;
+    background: var(--ink);
+    color: var(--ground);
+    font-size: 1.375rem;
+    font-weight: 600;
+    line-height: 1.2;
+    white-space: nowrap;
 }
 
-@keyframes spin {
-    to { transform: rotate(360deg); }
+.button:hover {
+    background: color-mix(in srgb, var(--ink) 86%, var(--ground));
 }
 
-.troubleshoot {
-    width: 100%;
+.link {
+    padding: 10px 0;
+    font-size: 1.25rem;
+    font-weight: 600;
     text-align: left;
+    white-space: nowrap;
+    text-decoration: underline;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 6px;
 }
 
-.troubleshoot__toggle {
-    appearance: none;
+.link:hover {
+    text-decoration-thickness: 4px;
+}
+
+/* A wait this long may never end, so the way out appears. */
+[data-view="locating"] #typeCityInstead,
+[data-view="loading"] #typeCityInstead {
+    animation: appear 0.3s 4s both;
+}
+
+/* most lookups are over before there is anything worth saying */
+[data-view="locating"] .headline {
+    animation: appear 0.3s 0.8s both;
+}
+
+@keyframes appear {
+    from {
+        visibility: hidden;
+        opacity: 0;
+    }
+}
+
+/* ---------- city ---------- */
+
+/* Held from the top, unlike the other views: results come and go below the field, and a
+   headline resting on them would jump at every letter. */
+[data-view="city"] .words {
+    margin-top: clamp(0px, 14vh, 220px);
+    margin-bottom: auto;
+}
+
+.city {
+    max-width: 860px;
+    margin-top: clamp(14px, 3vh, 30px);
+}
+
+.city__input {
+    display: block;
+    width: 100%;
+    padding: 4px 0 6px;
+    border: 0;
+    border-bottom: 4px solid var(--ink);
+    border-radius: 0;
     background: none;
-    border: none;
-    color: var(--accent);
-    font-size: 14px;
+    font: 600 clamp(2rem, 4.4vw, 3.5rem)/1.2 var(--display);
+}
+
+.city__input:focus-visible {
+    padding-bottom: 3px;
+    border-bottom-width: 7px;
+    outline: none;
+}
+
+.city__input::placeholder {
+    color: inherit;
+    opacity: 0.68;
+}
+
+.city__results {
+    margin: 10px -14px 0;
+    padding: 0;
+    list-style: none;
+    font-size: 1.375rem;
     font-weight: 600;
-    font-family: inherit;
+}
+
+.city__result {
+    padding: 9px 14px;
+    line-height: 1.3;
     cursor: pointer;
-    padding: 4px 0;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    width: 100%;
 }
 
-.troubleshoot__toggle::before {
-    content: '\25B6';
-    font-size: 10px;
-    transition: transform 0.2s ease;
+.city__result:hover,
+.city__result[aria-selected="true"] {
+    background: var(--ink);
+    color: var(--ground);
 }
 
-.troubleshoot--open .troubleshoot__toggle::before {
-    transform: rotate(90deg);
+.city__message {
+    font-size: 1.375rem;
+    font-weight: 600;
 }
 
-.troubleshoot__content {
-    display: none;
-    padding: 12px 0 0 4px;
+.city__message:not(:empty) {
+    margin-top: 18px;
 }
 
-.troubleshoot--open .troubleshoot__content {
-    display: block;
+.actions--links {
+    margin-top: clamp(14px, 2.6vh, 26px);
 }
 
-.troubleshoot__section {
-    margin-bottom: 12px;
+/* ---------- options ---------- */
+
+.options {
+    display: grid;
+    gap: clamp(12px, 2.4vh, 24px);
+    justify-items: start;
+    margin-top: clamp(12px, 2.6vh, 26px);
+    font-weight: 600;
 }
 
-.troubleshoot__section strong {
-    display: block;
-    font-size: 13px;
-    color: var(--text-primary);
+/* the list is long and light enough that the picture has to give way behind it */
+[data-view="planet"] .stage::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: linear-gradient(to right, color-mix(in srgb, var(--ground) 82%, transparent), color-mix(in srgb, var(--ground) 64%, transparent) 26%, transparent var(--reach));
+    pointer-events: none;
+}
+
+.switches {
+    width: min(24rem, 100%);
+    padding: 0;
+    border: 0;
+}
+
+.switches__title {
     margin-bottom: 4px;
+    padding: 0;
+    font-size: 1.5rem;
 }
 
-.troubleshoot__section p {
-    margin: 0;
-    font-size: 13px;
-    color: var(--text-muted);
-    line-height: 1.5;
+.switch {
+    position: relative;
 }
 
-.troubleshoot__faq-link {
-    margin: 8px 0 0;
-    font-size: 13px;
-    color: var(--text-muted);
-}
-
-.troubleshoot__faq-link a {
-    color: var(--accent);
-    font-weight: 600;
-    text-decoration: none;
-    border-bottom: 1px solid transparent;
-    transition: border-color 0.2s ease;
-}
-
-.troubleshoot__faq-link a:hover {
-    border-bottom-color: var(--accent-strong);
-}
-
-.manual-search {
-    width: 100%;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 12px;
-}
-
-.manual-search__input-row {
-    display: flex;
-    gap: 10px;
-    width: 100%;
-}
-
-.manual-search__input-row .text-input {
-    flex: 1;
-}
-
-.text-input {
-    padding: 10px 12px;
-    border-radius: 10px;
-    border: 1px solid var(--border);
-    background: rgba(5, 9, 16, 0.6);
-    color: var(--text-primary);
-    font-size: 14px;
-    font-family: inherit;
-    transition: border-color 0.2s ease, box-shadow 0.2s ease;
-}
-
-.text-input:focus {
-    outline: none;
-    border-color: var(--accent);
-    box-shadow: 0 0 0 2px rgba(255, 224, 102, 0.2);
-}
-
-.selection-list {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    max-height: 220px;
-    overflow-y: auto;
-    width: 100%;
-}
-
-.selection-option {
-    width: 100%;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 10px 12px;
-    background: rgba(255, 255, 255, 0.04);
-    color: var(--text-primary);
-    font-family: inherit;
-    font-size: 14px;
-    text-align: left;
-    cursor: pointer;
-    transition: border-color 0.2s ease, background 0.2s ease;
-}
-
-.selection-option:hover,
-.selection-option:focus {
-    outline: none;
-    border-color: rgba(255, 255, 255, 0.16);
-    background: rgba(255, 255, 255, 0.08);
-}
-
-.selection-message {
-    font-size: 13px;
-    color: var(--text-muted);
-    padding: 4px 0;
-}
-
-.preference-groups {
-    width: 100%;
-    display: flex;
-    flex-direction: column;
-    gap: 20px;
-}
-
-.preference-group {
-    background: var(--surface-alt);
-    border-radius: 14px;
-    padding: 16px;
-    border: 1px solid var(--border);
-    text-align: left;
-}
-
-.preference-group__label {
-    margin: 0 0 12px;
-    font-size: 13px;
-    font-weight: 600;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    color: var(--accent);
-}
-
-.preference-group .radio-group {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 10px;
-}
-
-.preference-group .radio-option {
+.switch__row {
+    position: relative;
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 10px 12px;
-    border-radius: 10px;
-    border: 1px solid var(--border);
-    background: rgba(255, 255, 255, 0.04);
-    cursor: pointer;
-    transition: border-color 0.2s ease, background 0.2s ease;
+    justify-content: space-between;
+    gap: 14px;
+    min-height: clamp(44px, 6.4vh, 56px);
+    line-height: 1.2;
+    white-space: nowrap;
 }
 
-.preference-group .radio-option:hover {
-    border-color: rgba(255, 255, 255, 0.16);
-    background: rgba(255, 255, 255, 0.08);
+/* hangs between the rows, so it moves nothing when it appears */
+.switch__note {
+    position: absolute;
+    top: calc(50% + 0.66rem);
+    left: 0;
+    font-size: 1rem;
+    line-height: 1.2;
+    white-space: nowrap;
 }
 
-.preference-group input[type="radio"] {
-    accent-color: var(--accent);
-    width: 18px;
-    height: 18px;
-}
+/* ---------- widths ---------- */
 
-.preference-group .radio-option span {
-    font-weight: 600;
-}
-
-.checkbox-row {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 10px 12px;
-    border-radius: 10px;
-    border: 1px solid var(--border);
-    background: rgba(255, 255, 255, 0.04);
-    cursor: pointer;
-    transition: border-color 0.2s ease, background 0.2s ease;
-}
-
-.checkbox-row:hover {
-    border-color: rgba(255, 255, 255, 0.16);
-    background: rgba(255, 255, 255, 0.08);
-}
-
-.checkbox-row input[type="checkbox"] {
-    accent-color: var(--accent);
-    width: 18px;
-    height: 18px;
-    flex-shrink: 0;
-}
-
-.checkbox-row__text {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-}
-
-.checkbox-row__label {
-    font-weight: 600;
-    font-size: 14px;
-}
-
-.checkbox-row__hint {
-    font-size: 12px;
-    color: var(--text-muted);
-}
-
-.permission-hint {
-    margin: 4px 0 0;
-    font-size: 12px;
-    color: var(--accent);
-    text-align: left;
-    width: 100%;
-    padding-left: 12px;
-}
-
-.summary {
-    width: 100%;
-    background: var(--surface-alt);
-    border-radius: 14px;
-    padding: 16px 20px;
-    border: 1px solid var(--border);
-    text-align: left;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-}
-
-.summary__item {
-    margin: 0;
-    font-size: 14px;
-    color: var(--text-primary);
-}
-
-.onboarding__hint {
-    margin: 0;
-    font-size: 13px;
-    color: var(--text-muted);
-}
-
-.onboarding__hint a {
-    color: var(--accent);
-    font-weight: 600;
-    text-decoration: none;
-    border-bottom: 1px solid transparent;
-    transition: border-color 0.2s ease;
-}
-
-.onboarding__hint a:hover {
-    border-bottom-color: var(--accent-strong);
-}
-
-.hidden {
-    display: none !important;
-}
-
-@media (max-width: 500px) {
-    body {
-        padding: 16px;
+@media (max-width: 760px) {
+    /* the list fills most of the window here, so the shade rises to the headline */
+    [data-view="planet"] .stage::after {
+        background: linear-gradient(to top, var(--ground) 40%, color-mix(in srgb, var(--ground) 60%, transparent) 62%, transparent 84%);
     }
 
-    .onboarding {
-        padding: 24px 18px;
+    .stage::before {
+        background:
+            linear-gradient(to top, color-mix(in srgb, var(--ground) calc(100% * var(--shade)), transparent), color-mix(in srgb, var(--ground) calc(78% * var(--shade)), transparent) 40%, color-mix(in srgb, var(--ground) calc(42% * var(--shade)), transparent) 62%, transparent 82%),
+            linear-gradient(to bottom, color-mix(in srgb, var(--ground) 80%, transparent), color-mix(in srgb, var(--ground) 54%, transparent) 70px, transparent 170px);
     }
 
-    .location-choices {
-        grid-template-columns: 1fr;
+    :root {
+        /* the first line in Spanish just fits at 360px */
+        --headline-size: clamp(2.5rem, min(11.3vw, 14vh), 4rem);
     }
 
-    .language-selector {
-        flex-direction: column;
+    :lang(zh) .headline {
+        font-size: calc(var(--headline-size) * 0.7);
+    }
+
+    [data-view="city"] {
+        --headline-size: 2.25rem;
+    }
+
+    [data-view="planet"] {
+        --headline-size: clamp(2.25rem, min(10vw, 12vh), 4rem);
+    }
+
+    [data-picture="hoth"] { --crop: 60% 50%; transform: none; }
+    [data-picture="kamino"] { --crop: 27% 50%; }
+    [data-picture="tatooine"] { --crop: 83% 50%; }
+    /* smaller here, so the lower sun can sit clear of the type */
+    [data-view="planet"] [data-picture="tatooine"] { --crop: 80% 50%; }
+    [data-picture="naboo"] { --crop: 54% 50%; }
+    [data-picture="bespin"] { --crop: 72% 50%; }
+    [data-picture="coruscantNight"] { --crop: 42% 50%; }
+
+    .top {
+        min-height: 64px;
+        padding-block: 8px;
+    }
+
+    .top__name {
+        display: none;
+    }
+
+    .languages {
+        gap: 0;
+        font-size: 1rem;
+    }
+
+    [data-view="start"] .languages,
+    [data-view="asking"] .languages {
+        margin-left: -10px;
+    }
+
+    /* no room beside it in Spanish; Change city still has them */
+    [data-view="planet"] .languages {
+        display: none;
+    }
+
+    .actions {
+        gap: 8px 26px;
+    }
+
+    .actions .button {
         width: 100%;
     }
 
-    .language-selector .radio-option {
-        justify-content: center;
+    [data-view="city"] .words {
+        margin-top: clamp(0px, 6vh, 60px);
     }
 
-    .status-actions {
-        flex-direction: column;
-        align-items: center;
+    .options {
+        justify-items: stretch;
+    }
+
+    .switches {
+        width: 100%;
+    }
+}
+
+/* a 1280px window at 400% zoom */
+@media (max-width: 359px) {
+    .top {
+        flex-wrap: wrap;
+    }
+
+    .button,
+    .link {
+        white-space: normal;
+    }
+}
+
+@media (max-height: 700px) and (min-width: 761px) {
+    /* room for the question, five cities and the links under them */
+    [data-view="city"] {
+        --headline-size: 3.5rem;
+    }
+
+    [data-view="city"] .words {
+        margin-top: 0;
+    }
+
+    .city {
+        margin-top: 6px;
+    }
+
+    .city__input {
+        font-size: 2.25rem;
+    }
+
+    .city__result {
+        padding-block: 6px;
+    }
+
+    .stage::before {
+        background:
+            linear-gradient(to top right, var(--ground) 0%, color-mix(in srgb, var(--ground) 66%, transparent) 26%, transparent 62%),
+            linear-gradient(to top, color-mix(in srgb, var(--ground) calc(72% * var(--shade)), transparent), color-mix(in srgb, var(--ground) calc(56% * var(--shade)), transparent) 55%, transparent 88%),
+            linear-gradient(to bottom, color-mix(in srgb, var(--ground) 90%, transparent), color-mix(in srgb, var(--ground) 64%, transparent) 70px, transparent 170px);
+    }
+}
+
+/* ---------- motion ---------- */
+
+[data-view="start"] .headline__change {
+    animation: fade-in 0.6s;
+}
+
+.options {
+    animation: fade-in 0.4s;
+}
+
+@keyframes fade-in {
+    from { opacity: 0; }
+}
+
+.page--leaving .stage {
+    opacity: 0;
+    transition: opacity 0.2s;
+}
+
+/* The new tab shows Hoth whole and in its own colours, so it settles into that on the way out. */
+.page--leaving [data-picture="hoth"] {
+    object-position: 0 0;
+    transform: none;
+    filter: none;
+    transition: object-position 0.25s, transform 0.25s, filter 0.25s;
+}
+
+@media (forced-colors: active) {
+    .city__result[aria-selected="true"] {
+        forced-color-adjust: none;
+        background: Highlight;
+        color: HighlightText;
     }
 }

@@ -1,649 +1,475 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeAll, beforeEach, describe, expect, jest, test } from 'bun:test';
 import { createLocalizationMock, installDom, installStorageMock, teardownDom } from './testUtils.js';
-import { initPassport, planetDayArt, updatePassportUi } from '../passport.js';
+import { initPassport, updatePassportUi } from '../passport.js';
 import { markPlanetVisited, setPreferredUnit } from '../storage.js';
 import { PLANET_RULES } from '../planets.js';
+import { resetTelemetryForTests } from '../telemetry.js';
+import { Moderok } from '../vendor/moderok.js';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
 globalThis.__SWW_SKIP_INIT__ = true;
 
+// the real page and strings, so a renamed id or key fails here
+const ROOT = join(import.meta.dir, '..', '..');
+const PAGE = readFileSync(join(ROOT, 'public', 'index.html'), 'utf8')
+  .match(/<body[^>]*>([\s\S]*)<\/body>/)[1].replace(/<script[\s\S]*?<\/script>/g, '');
+const localeMessages = (locale) =>
+  JSON.parse(readFileSync(join(ROOT, '_locales', locale, 'messages.json'), 'utf8'));
+const spanishMessages = localeMessages('es');
+const english = createLocalizationMock(localeMessages('en'));
+const spanish = createLocalizationMock(spanishMessages, 'es');
+const untranslated = createLocalizationMock({});
+
+const realTrack = Moderok.track;
+const realChrome = globalThis.chrome;
+
 let newtab = null;
+let events;
+let openedTabs;
+
+const byId = (id) => document.getElementById(id);
+const click = (element) => {
+  const event = new Event('click', { bubbles: true, cancelable: true });
+  element.dispatchEvent(event);
+  return event;
+};
+const isOpen = (id) => !byId(id).classList.contains('hidden');
+const stamps = () => [...document.querySelectorAll('#passportGrid > li')];
+const stampOf = (id) => document.querySelector(`#passportGrid > [data-planet="${id}"]`);
+const requirementOf = (id) => stampOf(id).querySelector('.passport-stamp-requirement-text')?.textContent;
+
+function openMenu() {
+  click(byId('exploreMenuButton'));
+}
+
+function openPassport() {
+  openMenu();
+  click(byId('explorePassportItem'));
+}
 
 beforeAll(async () => {
   newtab = await import('../newtab.js');
 });
 
-function stampArt() {
-  return [...document.querySelectorAll('.passport-stamp-art')];
-}
-
-function loadedSources() {
-  return stampArt().map((art) => art.getAttribute('src')).filter(Boolean);
-}
-
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function installPassportDom() {
-  return installDom(`
-    <p id="planet"></p>
-    <aside id="exploreMenu" class="explore-menu hidden">
-      <button type="button" id="exploreMenuButton" class="explore-menu-button" aria-expanded="false" aria-controls="exploreMenuPanel"></button>
-      <div id="exploreMenuPanel" class="explore-menu-panel hidden" role="menu">
-        <button type="button" id="exploreSettingsItem" class="explore-menu-item" role="menuitem">
-          <img class="explore-menu-item-icon" src="/public/assets/icons/ui/settings.svg" alt="" aria-hidden="true">
-          <span class="explore-menu-item-label">Settings</span>
-        </button>
-        <button type="button" id="exploreTourItem" class="explore-menu-item" role="menuitem">
-          <img class="explore-menu-item-icon" src="/public/assets/icons/ui/tour.svg" alt="" aria-hidden="true">
-          <span class="explore-menu-item-label">Tour the Galaxy</span>
-        </button>
-        <div class="explore-menu-separator" role="separator"></div>
-        <button type="button" id="explorePassportItem" class="explore-menu-item" role="menuitem">
-          <img class="explore-menu-item-icon" src="/public/assets/icons/ui/passport.svg" alt="" aria-hidden="true">
-          <span class="explore-menu-item-label">Planet Passport</span>
-        </button>
-      </div>
-    </aside>
-    <aside id="passport" class="passport hidden">
-      <div id="passportPanel" class="passport-panel hidden" role="dialog">
-        <div class="passport-dossier">
-          <div class="passport-panel-header">
-            <div class="passport-heading-row">
-              <div class="passport-heading">
-                <h2 id="passportTitle" class="passport-title">Planet Passport</h2>
-                <p id="passportCount" class="passport-count"></p>
-              </div>
-              <button type="button" id="passportClose" class="passport-close" aria-label="Close">×</button>
-            </div>
-            <div class="passport-progress" aria-hidden="true">
-              <div id="passportProgressBar" class="passport-progress-bar"></div>
-            </div>
-          </div>
-          <ul id="passportGrid" class="passport-grid"></ul>
-          <p id="passportHint" class="passport-hint"></p>
-        </div>
-      </div>
-    </aside>
-  `);
-}
-
 beforeEach(() => {
   installStorageMock();
-  installPassportDom();
+  resetTelemetryForTests();
+  installDom(PAGE);
+  events = [];
+  openedTabs = [];
+  Moderok.track = (name, properties) => events.push([name, properties]);
+  globalThis.chrome = {
+    runtime: { getURL: (path) => `chrome-extension://id/${path}` },
+    tabs: { create: ({ url }) => openedTabs.push(url) }
+  };
 });
 
 afterEach(() => {
+  Moderok.track = realTrack;
+  if (realChrome) globalThis.chrome = realChrome; else delete globalThis.chrome;
   teardownDom();
   delete globalThis.localStorage;
-  delete globalThis.chrome;
 });
 
-describe('passport explore menu', () => {
-  test('updatePassportUi reveals explore menu and keeps passport panel closed', () => {
-    const localization = createLocalizationMock({
-      explore_menu_label: { message: 'Explore' },
-      explore_menu_settings: { message: 'Settings' },
-      popup_tour_open: { message: 'Tour the Galaxy' },
-      passport_title: { message: 'Planet Passport' },
-      passport_hint: { message: 'Stamps unlock when local weather matches a world.' },
-      passport_worlds_visited: { message: '$1/$2 worlds visited' },
-      passport_close: { message: 'Close' }
-    });
+describe('explore menu', () => {
+  test('appears closed, with the passport closed too', () => {
+    initPassport(english);
 
-    updatePassportUi(localization);
-
-    expect(document.getElementById('exploreMenu').classList.contains('hidden')).toBe(false);
-    expect(document.getElementById('passport').classList.contains('hidden')).toBe(false);
-    expect(document.getElementById('passport').classList.contains('is-open')).toBe(false);
-    expect(document.getElementById('passportPanel').classList.contains('hidden')).toBe(true);
-    expect(document.getElementById('exploreMenuButton').getAttribute('aria-label')).toBe('Explore');
-    expect(document.querySelector('#exploreSettingsItem .explore-menu-item-label').textContent).toBe('Settings');
-    expect(document.querySelector('#exploreTourItem .explore-menu-item-label').textContent).toBe('Tour the Galaxy');
-    expect(document.getElementById('passportCount').textContent).toBe(`0/${PLANET_RULES.length} worlds visited`);
-    expect(document.getElementById('passportProgressBar').style.width).toBe('0%');
-    expect(document.querySelector('#explorePassportItem .explore-menu-item-label').textContent).toBe('Planet Passport');
-    expect(document.getElementById('passportHint').textContent).toBe('Stamps unlock when local weather matches a world.');
-    expect(document.getElementById('passportClose').getAttribute('aria-label')).toBe('Close');
+    expect(isOpen('exploreMenu')).toBe(true);
+    expect(isOpen('exploreMenuPanel')).toBe(false);
+    expect(byId('exploreMenuButton').getAttribute('aria-expanded')).toBe('false');
+    expect(isOpen('passport')).toBe(true);
+    expect(isOpen('passportPanel')).toBe(false);
+    expect(byId('passport').classList.contains('is-open')).toBe(false);
   });
 
-  test('a re-render leaves a passport the user has open as it is', () => {
-    const localization = createLocalizationMock({});
-    initPassport(localization);
-    document.getElementById('exploreMenuButton').click();
-    document.getElementById('explorePassportItem').click();
-
-    // every weather render and every new stamp calls this
-    markPlanetVisited('hoth');
-    updatePassportUi(localization);
-
-    expect(document.getElementById('passportPanel').classList.contains('hidden')).toBe(false);
-    expect(document.getElementById('passport').classList.contains('is-open')).toBe(true);
-    expect(document.querySelectorAll('.passport-stamp.visited')).toHaveLength(1);
-  });
-
-  test('explore menu opens passport panel with planet image stamps', () => {
-    const localization = createLocalizationMock({
-      explore_menu_label: { message: 'Explore' },
-      explore_menu_settings: { message: 'Settings' },
-      popup_tour_open: { message: 'Tour the Galaxy' },
-      passport_title: { message: 'Planet Passport' },
-      passport_worlds_visited: { message: '$1/$2 worlds visited' },
-      passport_stamp_visited: { message: '$1 visited' },
-      passport_stamp_locked: { message: '$1 locked' },
-      planet_hoth_name: { message: 'Hoth-L10N' }
-    });
-
-    markPlanetVisited('hoth');
-    initPassport(localization);
-
-    document.getElementById('exploreMenuButton').click();
-    expect(document.getElementById('exploreMenuPanel').classList.contains('hidden')).toBe(false);
-
-    document.getElementById('explorePassportItem').click();
-    expect(document.getElementById('exploreMenuPanel').classList.contains('hidden')).toBe(true);
-    expect(document.getElementById('passportPanel').classList.contains('hidden')).toBe(false);
-    expect(document.getElementById('passport').classList.contains('is-open')).toBe(true);
-    expect(document.getElementById('passportCount').textContent).toBe(`1/${PLANET_RULES.length} worlds visited`);
-    expect(document.getElementById('passportProgressBar').style.width)
-      .toBe(`${Math.round((1 / PLANET_RULES.length) * 100)}%`);
-
-    const stamps = [...document.querySelectorAll('.passport-stamp')];
-    expect(stamps).toHaveLength(PLANET_RULES.length);
-
-    const hoth = stamps.find((stamp) => stamp.classList.contains('visited'));
-    expect(hoth).toBeTruthy();
-    expect(hoth.querySelector('.passport-stamp-art').dataset.art).toBe('/public/assets/passport/hoth.webp');
-    // the localized name, not the rule's built-in one
-    expect(hoth.querySelector('.passport-stamp-name').textContent).toBe('Hoth-L10N');
-    expect(hoth.getAttribute('aria-label')).toContain('Hoth-L10N visited');
-
-    const locked = stamps.filter((stamp) => stamp.classList.contains('locked'));
-    expect(locked).toHaveLength(PLANET_RULES.length - 1);
-    expect(locked[0].dataset.planet).toBe('kamino');
-    expect(locked[0].querySelector('.passport-stamp-art').dataset.art).toBe('/public/assets/passport/kamino.webp');
-    expect(locked[0].getAttribute('aria-label')).toContain('Kamino locked');
-  });
-
-  test('the close button and the menu button close the passport; clicks inside keep it open', () => {
-    initPassport(createLocalizationMock({}));
-    const panel = document.getElementById('passportPanel');
-    const menuPanel = document.getElementById('exploreMenuPanel');
-    const open = () => {
-      document.getElementById('exploreMenuButton').click();
-      document.getElementById('explorePassportItem').click();
+  const labels = () => {
+    const button = byId('exploreMenuButton');
+    return {
+      explore_menu_label: [button.getAttribute('aria-label'), button.title, button.textContent.trim()],
+      explore_menu_settings: [byId('exploreSettingsItem').textContent.trim()],
+      popup_tour_open: [byId('exploreTourItem').textContent.trim()],
+      passport_title: [byId('explorePassportItem').textContent.trim(), byId('passportTitle').textContent],
+      trivia_link: [byId('exploreTriviaItem').textContent.trim()],
+      passport_trivia: [byId('passportTriviaLink').textContent],
+      passport_hint: [byId('passportHint').textContent],
+      passport_close: [byId('passportClose').getAttribute('aria-label')]
     };
+  };
 
-    open();
-    panel.querySelector('.passport-stamp').dispatchEvent(new Event('click', { bubbles: true }));
-    expect(panel.classList.contains('hidden')).toBe(false);
+  test('the menu and the passport are translated, and keep their icons', () => {
+    initPassport(spanish);
 
-    document.getElementById('passportClose').click();
-    expect(panel.classList.contains('hidden')).toBe(true);
-    expect(document.getElementById('passport').classList.contains('is-open')).toBe(false);
-
-    // opening the menu puts the passport away, and the button toggles the menu
-    open();
-    document.getElementById('exploreMenuButton').click();
-    expect(panel.classList.contains('hidden')).toBe(true);
-    expect(menuPanel.classList.contains('hidden')).toBe(false);
-    expect(document.getElementById('exploreMenuButton').getAttribute('aria-expanded')).toBe('true');
-    document.getElementById('exploreMenuButton').click();
-    expect(menuPanel.classList.contains('hidden')).toBe(true);
-    expect(document.getElementById('exploreMenuButton').getAttribute('aria-expanded')).toBe('false');
-
-    // the open menu closes on Escape and on a click elsewhere, but not on a click inside it
-    document.getElementById('exploreMenuButton').click();
-    menuPanel.querySelector('.explore-menu-separator').dispatchEvent(new Event('click', { bubbles: true }));
-    expect(menuPanel.classList.contains('hidden')).toBe(false);
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
-    expect(menuPanel.classList.contains('hidden')).toBe(true);
-    document.getElementById('exploreMenuButton').click();
-    document.getElementById('planet').dispatchEvent(new Event('click', { bubbles: true }));
-    expect(menuPanel.classList.contains('hidden')).toBe(true);
+    Object.entries(labels()).forEach(([key, texts]) => {
+      texts.forEach((text) => expect(text).toBe(spanishMessages[key].message));
+    });
+    expect(document.querySelectorAll('.explore-menu-item > img')).toHaveLength(4);
   });
 
-  test('the tour item closes the menu and opens the tour', () => {
-    const created = [];
-    globalThis.chrome = {
-      runtime: { getURL: (path) => `chrome-extension://id/${path}` },
-      tabs: { create: (options) => created.push(options) }
-    };
-    initPassport(createLocalizationMock({}));
-    document.getElementById('exploreMenuButton').click();
-    document.getElementById('exploreTourItem').click();
+  test('a missing translation leaves an English label, never a blank one', () => {
+    initPassport(spanish);
+    updatePassportUi(untranslated);
 
-    expect(document.getElementById('exploreMenuPanel').classList.contains('hidden')).toBe(true);
-    expect(created).toEqual([{ url: 'chrome-extension://id/public/tour.html' }]);
+    Object.entries(labels()).forEach(([key, texts]) => {
+      texts.forEach((text) => expect(text).toBe(english.getMessage(key)));
+    });
+  });
+
+  test('the button opens and closes the menu', () => {
+    initPassport(english);
+
+    openMenu();
+    expect(isOpen('exploreMenuPanel')).toBe(true);
+    expect(byId('exploreMenuButton').getAttribute('aria-expanded')).toBe('true');
+
+    click(byId('exploreMenuButton'));
+    expect(isOpen('exploreMenuPanel')).toBe(false);
+    expect(byId('exploreMenuButton').getAttribute('aria-expanded')).toBe('false');
   });
 
   test('initialising twice does not double-bind the menu', () => {
-    const localization = createLocalizationMock({});
-    initPassport(localization);
-    initPassport(localization);
-    document.getElementById('exploreMenuButton').click();
+    initPassport(english);
+    initPassport(english);
+    openMenu();
     // two listeners would open and immediately close it
-    expect(document.getElementById('exploreMenuPanel').classList.contains('hidden')).toBe(false);
+    expect(isOpen('exploreMenuPanel')).toBe(true);
   });
 
-  test('escape and outside click close the passport panel', () => {
-    const localization = createLocalizationMock({
-      explore_menu_label: { message: 'Explore' },
-      explore_menu_settings: { message: 'Settings' },
-      popup_tour_open: { message: 'Tour the Galaxy' },
-      passport_title: { message: 'Planet Passport' },
-      passport_worlds_visited: { message: '$1/$2 worlds visited' }
-    });
+  test.each([
+    ['settings', 'exploreSettingsItem', 'public/options.html', [['settings_opened', { surface: 'explore' }]]],
+    // the tour page reports its own opening
+    ['tour', 'exploreTourItem', 'public/tour.html', []]
+  ])('the %s item closes the menu and opens its page in a tab', (_, id, path, expectedEvents) => {
+    initPassport(english);
+    openMenu();
+    click(byId(id));
 
-    initPassport(localization);
-    document.getElementById('exploreMenuButton').click();
-    document.getElementById('explorePassportItem').click();
-    expect(document.getElementById('passportPanel').classList.contains('hidden')).toBe(false);
-
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
-    expect(document.getElementById('passportPanel').classList.contains('hidden')).toBe(true);
-    expect(document.getElementById('passport').classList.contains('is-open')).toBe(false);
-
-    document.getElementById('exploreMenuButton').click();
-    document.getElementById('explorePassportItem').click();
-    const outside = document.createElement('div');
-    document.body.appendChild(outside);
-    outside.dispatchEvent(new Event('click', { bubbles: true }));
-    expect(document.getElementById('passportPanel').classList.contains('hidden')).toBe(true);
+    expect(isOpen('exploreMenuPanel')).toBe(false);
+    expect(openedTabs).toEqual([`chrome-extension://id/${path}`]);
+    expect(events).toEqual(expectedEvents);
   });
 
-  test('settings menu item opens settings as a full HTML tab', () => {
-    const localization = createLocalizationMock({
-      explore_menu_label: { message: 'Explore' },
-      explore_menu_settings: { message: 'Settings' },
-      popup_tour_open: { message: 'Tour the Galaxy' },
-      passport_title: { message: 'Planet Passport' },
-      passport_worlds_visited: { message: '$1/$2 worlds visited' }
-    });
-
-    const created = [];
-    globalThis.chrome = {
-      runtime: {
-        getURL: (path) => `chrome-extension://id/${path}`
-      },
-      tabs: {
-        create: (opts) => {
-          created.push(opts);
-        }
-      }
-    };
-
-    initPassport(localization);
-    document.getElementById('exploreMenuButton').click();
-    document.getElementById('exploreSettingsItem').click();
-
-    expect(document.getElementById('exploreMenuPanel').classList.contains('hidden')).toBe(true);
-    expect(created).toEqual([{ url: 'chrome-extension://id/public/options.html' }]);
-  });
-
-  test('planetDayArt uses day background asset id', () => {
-    expect(planetDayArt({ id: 'bespin', backgrounds: { day: 'cloudCity', night: 'cloudCityNight' } })).toBe('cloudCity');
-    expect(planetDayArt({ id: 'naboo' })).toBe('naboo');
-  });
-});
-
-describe('passport stamp requirements', () => {
-  const enMessages = JSON.parse(
-    readFileSync(join(import.meta.dir, '..', '..', '_locales', 'en', 'messages.json'), 'utf8')
-  );
-
-  function realLocalization() {
-    return createLocalizationMock(enMessages);
-  }
-
-  test('every planet rule declares a requirement key present in the en locale', () => {
-    PLANET_RULES.forEach((rule) => {
-      expect(rule.requirement?.key).toBeTruthy();
-      expect(enMessages[rule.requirement.key]?.message).toBeTruthy();
-    });
-  });
-
-  test('stamps expose unlock conditions on hover targets and to screen readers', () => {
-    updatePassportUi(realLocalization());
-
-    const stamp = document.querySelector('.passport-stamp');
-    const tip = stamp.querySelector('.passport-stamp-requirement');
-
-    expect(tip).not.toBeNull();
-    // hover-only would strand keyboard users
-    expect(stamp.tabIndex).toBe(0);
-    expect(stamp.getAttribute('aria-describedby')).toBe(tip.id);
-    expect(stamp.getAttribute('aria-label')).toContain('Snow');
-
-    const hoth = [...document.querySelectorAll('.passport-stamp')].find(
-      (el) => el.querySelector('.passport-stamp-name').textContent === 'Hoth'
-    );
-    expect(hoth.querySelector('.passport-stamp-requirement-text').textContent)
-      .toBe('Snow, or 32°F and colder');
-    expect(hoth.querySelector('.passport-stamp-requirement-label').textContent).toBe('Requires');
-  });
-
-  test('thresholds follow the preferred unit', () => {
-    setPreferredUnit('celsius');
-    updatePassportUi(realLocalization());
-
-    const texts = [...document.querySelectorAll('.passport-stamp-requirement-text')]
-      .map((el) => el.textContent);
-
-    expect(texts.some((t) => t === 'Snow, or 0°C and colder')).toBe(true);
-    expect(texts.some((t) => t.includes('°F'))).toBe(false);
-
-    setPreferredUnit('fahrenheit');
-    updatePassportUi(realLocalization());
-
-    const back = [...document.querySelectorAll('.passport-stamp-requirement-text')]
-      .map((el) => el.textContent);
-    expect(back.some((t) => t === 'Snow, or 32°F and colder')).toBe(true);
-  });
-
-  test('conditions render for locked and visited worlds alike', () => {
+  test('the passport item swaps the menu for the passport and reports how many worlds are stamped', () => {
     markPlanetVisited('hoth');
-    updatePassportUi(realLocalization());
+    markPlanetVisited('naboo');
+    initPassport(english);
+    openPassport();
 
-    const stamps = [...document.querySelectorAll('.passport-stamp')];
-    const visited = stamps.filter((el) => el.classList.contains('visited'));
-    const locked = stamps.filter((el) => el.classList.contains('locked'));
-
-    expect(visited.length).toBeGreaterThan(0);
-    expect(locked.length).toBeGreaterThan(0);
-    stamps.forEach((el) => {
-      expect(el.querySelector('.passport-stamp-requirement-text').textContent.length)
-        .toBeGreaterThan(0);
-    });
+    expect(isOpen('exploreMenuPanel')).toBe(false);
+    expect(isOpen('passportPanel')).toBe(true);
+    expect(byId('passport').classList.contains('is-open')).toBe(true);
+    expect(events).toEqual([['passport_opened', { planetsSeen: 2 }]]);
   });
 
-  test('stamps omit the tooltip when the locale lacks requirement strings', () => {
-    updatePassportUi(createLocalizationMock({ planet_hoth_name: { message: 'Hoth' } }));
+  test.each([
+    ['explore', 'exploreTriviaItem', openMenu],
+    ['passport', 'passportTriviaLink', openPassport]
+  ])('the trivia link in %s is left to the browser and counted under its place', (surface, id, open) => {
+    initPassport(english);
+    open();
+    const event = click(byId(id));
 
-    const stamp = document.querySelector('.passport-stamp');
-    expect(stamp.querySelector('.passport-stamp-requirement')).toBeNull();
-    expect(stamp.hasAttribute('aria-describedby')).toBe(false);
-    expect(stamp.tabIndex).toBe(-1);
+    expect(event.defaultPrevented).toBe(false);
+    expect(isOpen('exploreMenuPanel')).toBe(false);
+    expect(events.filter(([name]) => name === 'trivia_opened')).toEqual([['trivia_opened', { surface }]]);
   });
 });
 
-// Stamp art is small, but serial decoding keeps the grid smooth on low-end devices.
-describe('passport stamp art loading', () => {
-  test('tiles hold their art url back instead of requesting all of it up front', () => {
-    updatePassportUi(createLocalizationMock({}));
+describe('closing the menu and the passport', () => {
+  const pressKey = (key) => document.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
 
-    const art = stampArt();
-    expect(art).toHaveLength(PLANET_RULES.length);
-    art.forEach((el) => {
-      expect(el.dataset.art).toMatch(/^\/public\/assets\/passport\/.+\.webp$/);
-      expect(el.getAttribute('loading')).toBe('lazy');
-      expect(el.getAttribute('decoding')).toBe('async');
-    });
+  beforeEach(() => initPassport(english));
 
-    expect(loadedSources()).toHaveLength(1);
+  test.each([
+    ['Escape', () => pressKey('Escape')],
+    ['a click elsewhere', () => click(byId('planet'))]
+  ])('%s closes the open menu', (_, close) => {
+    openMenu();
+    close();
+    expect(isOpen('exploreMenuPanel')).toBe(false);
+    expect(byId('exploreMenuButton').getAttribute('aria-expanded')).toBe('false');
   });
 
-  test('the next tile only starts once the previous one has finished', async () => {
-    updatePassportUi(createLocalizationMock({}));
+  test.each([
+    ['Escape', () => pressKey('Escape')],
+    ['a click elsewhere', () => click(byId('planet'))],
+    ['its close button', () => click(byId('passportClose'))],
+    ['the menu button', () => click(byId('exploreMenuButton'))]
+  ])('%s closes the open passport', (_, close) => {
+    openPassport();
+    close();
+    expect(isOpen('passportPanel')).toBe(false);
+    expect(byId('passport').classList.contains('is-open')).toBe(false);
+  });
 
+  test('clicks inside them and other keys leave them open', () => {
+    openMenu();
+    click(document.querySelector('.explore-menu-separator'));
+    pressKey('Tab');
+    expect(isOpen('exploreMenuPanel')).toBe(true);
+
+    click(byId('explorePassportItem'));
+    click(stampOf('hoth'));
+    pressKey('Tab');
+    expect(isOpen('passportPanel')).toBe(true);
+  });
+});
+
+describe('passport stamps', () => {
+  test.each([
+    [0, '0%'], [1, '8%'], [13, '100%']
+  ])('with %d worlds visited, the count and the progress bar say so', (visits, width) => {
+    PLANET_RULES.slice(0, visits).forEach(({ id }) => markPlanetVisited(id));
+    updatePassportUi(spanish);
+
+    expect(byId('passportCount').textContent).toBe(`${visits}/13 mundos visitados`);
+    expect(byId('passportProgressBar').style.width).toBe(width);
+    expect(document.querySelectorAll('.passport-stamp.visited')).toHaveLength(visits);
+    expect(document.querySelectorAll('.passport-stamp.locked')).toHaveLength(13 - visits);
+  });
+
+  test('a stamp shows its world by its translated name and own picture, and says if it is locked', () => {
+    markPlanetVisited('hoth');
+    updatePassportUi(createLocalizationMock({ ...spanishMessages, planet_hoth_name: { message: 'Hoth-L10N' } }));
+
+    const hoth = stampOf('hoth');
+    expect(hoth.classList.contains('visited')).toBe(true);
+    expect(hoth.querySelector('.passport-stamp-name').textContent).toBe('Hoth-L10N');
+    expect(hoth.querySelector('img').dataset.art).toBe('/public/assets/passport/hoth.webp');
+    expect(hoth.querySelector('.passport-stamp-requirement-label').textContent).toBe('Requiere');
+    expect(hoth.getAttribute('aria-label')).toBe('Hoth-L10N visitado requiere: Nieve, o 32°F o menos');
+
+    const kamino = stampOf('kamino');
+    expect(kamino.classList.contains('locked')).toBe(true);
+    expect(kamino.querySelector('img').dataset.art).toBe('/public/assets/passport/kamino.webp');
+    expect(kamino.getAttribute('aria-label')).toBe('Kamino bloqueado requiere: Lluvia, llovizna o tormentas');
+  });
+
+  test('the condition that unlocks a world is reachable by hover, keyboard and screen reader', () => {
+    markPlanetVisited('hoth');
+    updatePassportUi(english);
+
+    expect(stamps()).toHaveLength(13);
+    stamps().forEach((stamp) => {
+      const tip = stamp.querySelector('.passport-stamp-requirement');
+      const condition = tip.querySelector('.passport-stamp-requirement-text').textContent;
+
+      expect(tip.querySelector('.passport-stamp-requirement-label').textContent).toBe('Requires');
+      // an unfilled $1 would mean the rule passes too few temperatures for its message
+      expect(condition).toMatch(/^[^$]+$/);
+      // hover-only would strand keyboard users
+      expect(stamp.tabIndex).toBe(0);
+      expect(byId(stamp.getAttribute('aria-describedby'))).toBe(tip);
+      expect(stamp.getAttribute('aria-label')).toEndWith(`requires: ${condition}`);
+    });
+    // no world shows the condition of another
+    expect(new Set(PLANET_RULES.map(({ id }) => requirementOf(id))).size).toBe(13);
+  });
+
+  test('temperatures follow the preferred unit, also when it changes', () => {
+    updatePassportUi(english);
+    expect(requirementOf('hoth')).toBe('Snow, or 32°F and colder');
+    expect(requirementOf('ahchTo')).toBe('Squalls, or 40°F–64°F with overcast skies by day');
+
+    setPreferredUnit('celsius');
+    updatePassportUi(english);
+    expect(requirementOf('hoth')).toBe('Snow, or 0°C and colder');
+    expect(requirementOf('ahchTo')).toBe('Squalls, or 4.5°C–18°C with overcast skies by day');
+    expect(byId('passportGrid').textContent).not.toContain('°F');
+  });
+
+  test('a locale without the conditions drops the tooltip, and one with them brings it back', () => {
+    updatePassportUi(english);
+    const hoth = stampOf('hoth');
+
+    updatePassportUi(untranslated);
+    expect(stampOf('hoth')).toBe(hoth);
+    expect(hoth.querySelector('.passport-stamp-requirement')).toBeNull();
+    expect(hoth.hasAttribute('aria-describedby')).toBe(false);
+    expect(hoth.tabIndex).toBe(-1);
+    expect(hoth.getAttribute('aria-label')).toBe('Hoth locked');
+
+    updatePassportUi(english);
+    expect(requirementOf('hoth')).toBe('Snow, or 32°F and colder');
+    expect(hoth.tabIndex).toBe(0);
+    expect(byId(hoth.getAttribute('aria-describedby'))).toBe(hoth.querySelector('.passport-stamp-requirement'));
+  });
+
+  // Every weather render and every new stamp calls updatePassportUi. Rebuilding an open passport
+  // would restart every decode from opacity 0 and drop keyboard focus.
+  test('a new stamp lands in the open passport without disturbing it', () => {
+    initPassport(english);
+    openPassport();
+    const before = stamps();
+    const art = before[0].querySelector('img');
+    art.dispatchEvent(new Event('load'));
+    before[3].focus();
+
+    markPlanetVisited('hoth');
+    updatePassportUi(english);
+
+    expect(stampOf('hoth').classList.contains('visited')).toBe(true);
+    expect(stampOf('hoth').classList.contains('locked')).toBe(false);
+    expect(byId('passportCount').textContent).toBe('1/13 worlds visited');
+
+    expect(isOpen('passportPanel')).toBe(true);
+    expect(byId('passport').classList.contains('is-open')).toBe(true);
+    stamps().forEach((stamp, index) => expect(stamp).toBe(before[index]));
+    expect(before[0].querySelector('img')).toBe(art);
+    expect(art.classList.contains('loaded')).toBe(true);
+    expect(document.activeElement).toBe(before[3]);
+  });
+});
+
+// Serial decoding keeps the grid smooth on low-end devices.
+describe('passport stamp art loading', () => {
+  const stampArt = () => [...document.querySelectorAll('.passport-stamp-art')];
+  const requested = () => stampArt().map((art) => art.getAttribute('src')).filter(Boolean);
+  const urls = () => stampArt().map((art) => art.dataset.art);
+
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  test('tiles load one at a time, with a pause between them', () => {
+    updatePassportUi(english);
     const art = stampArt();
-    expect(art[0].getAttribute('src')).toBe(art[0].dataset.art);
-    expect(art[1].getAttribute('src')).toBeNull();
+    expect(requested()).toEqual(urls().slice(0, 1));
 
     art[0].dispatchEvent(new Event('load'));
-    await sleep(80);
-
     expect(art[0].classList.contains('loaded')).toBe(true);
-    expect(art[1].getAttribute('src')).toBe(art[1].dataset.art);
-    expect(loadedSources()).toHaveLength(2);
+    // not in the same frame as the one before
+    expect(requested()).toHaveLength(1);
+
+    jest.advanceTimersByTime(100);
+    expect(requested()).toEqual(urls().slice(0, 2));
   });
 
-  test('a missing asset does not stall the rest of the queue', async () => {
-    updatePassportUi(createLocalizationMock({}));
-
+  test('a missing asset does not stall the rest of the queue', () => {
+    updatePassportUi(english);
     const art = stampArt();
     art[0].dispatchEvent(new Event('error'));
-    await sleep(80);
+    jest.advanceTimersByTime(100);
 
     expect(art[0].classList.contains('loaded')).toBe(false);
-    expect(art[1].getAttribute('src')).toBe(art[1].dataset.art);
+    expect(requested()).toEqual(urls().slice(0, 2));
+  });
+
+  // the queue only moves on load or error, so a request that fires neither would
+  // leave every other tile blank
+  test('a request that never settles is given up on, and settling late starts nothing extra', () => {
+    updatePassportUi(english);
+    const [first] = stampArt();
+
+    jest.advanceTimersByTime(20000);
+    expect(requested()).toEqual(urls().slice(0, 2));
+
+    first.dispatchEvent(new Event('load'));
+    jest.advanceTimersByTime(100);
+    expect(requested()).toHaveLength(2);
   });
 
   // A discarded tile keeps its load listener until the request resolves; if that late
   // completion advances the new queue, every rebuild adds another concurrent decode.
-  test('art still in flight from a discarded grid cannot advance the new queue', async () => {
-    updatePassportUi(createLocalizationMock({}));
-
-    const stale = stampArt()[0];
-    expect(stale.getAttribute('src')).toBe(stale.dataset.art);
+  test('art still in flight from a discarded grid cannot advance the new queue', () => {
+    updatePassportUi(english);
+    const [stale] = stampArt();
 
     // tiles gone, so the next render rebuilds instead of updating in place
-    document.getElementById('passportGrid').innerHTML = '';
-    updatePassportUi(createLocalizationMock({}));
-
-    const art = stampArt();
-    expect(art).toHaveLength(PLANET_RULES.length);
-    expect(loadedSources()).toHaveLength(1);
+    byId('passportGrid').innerHTML = '';
+    updatePassportUi(english);
+    expect(requested()).toHaveLength(1);
 
     stale.dispatchEvent(new Event('load'));
-    await sleep(80);
-
-    expect(loadedSources()).toHaveLength(1);
-    expect(art[1].getAttribute('src')).toBeNull();
+    jest.advanceTimersByTime(100);
+    expect(requested()).toHaveLength(1);
   });
 
-  // artLoading is only cleared by load/error, so a request that fires neither would
-  // hold the lock forever and leave every other tile blank.
-  test('a request that never settles does not strand the rest of the queue', async () => {
-    const realSetTimeout = globalThis.setTimeout;
-    // collapse the stall timeout so the test does not sit through it
-    globalThis.setTimeout = (fn, ms, ...rest) => realSetTimeout(fn, ms > 1000 ? 20 : ms, ...rest);
+  describe('with IntersectionObserver', () => {
+    const realObserver = globalThis.IntersectionObserver;
+    let observers;
 
-    try {
-      updatePassportUi(createLocalizationMock({}));
+    beforeEach(() => {
+      observers = [];
+      globalThis.IntersectionObserver = class {
+        constructor(callback) {
+          this.callback = callback;
+          this.watched = new Set();
+          observers.push(this);
+        }
+        observe(element) { this.watched.add(element); }
+        unobserve(element) { this.watched.delete(element); }
+        disconnect() { this.watched.clear(); }
+      };
+    });
 
+    afterEach(() => {
+      if (realObserver) globalThis.IntersectionObserver = realObserver; else delete globalThis.IntersectionObserver;
+    });
+
+    test('art loads only for tiles that scroll into view, once each', () => {
+      updatePassportUi(english);
+      const [observer] = observers;
       const art = stampArt();
-      expect(art[0].getAttribute('src')).toBe(art[0].dataset.art);
-      expect(art[1].getAttribute('src')).toBeNull();
 
-      await new Promise((resolve) => realSetTimeout(resolve, 200));
+      expect(observers).toHaveLength(1);
+      expect([...observer.watched]).toEqual(art);
+      expect(requested()).toEqual([]);
 
-      expect(art[0].classList.contains('loaded')).toBe(false);
-      expect(art[1].getAttribute('src')).toBe(art[1].dataset.art);
-    } finally {
-      globalThis.setTimeout = realSetTimeout;
-    }
-  });
+      observer.callback([
+        { isIntersecting: false, target: art[0] },
+        { isIntersecting: true, target: art[2] }
+      ], observer);
 
-  // Rebuilding an open passport restarts every decode from opacity 0 and drops
-  // keyboard focus, so an unchanged stamp set must update in place.
-  test('re-rendering keeps the existing tiles, their art and keyboard focus', async () => {
-    const localization = createLocalizationMock({
-      passport_worlds_visited: { message: '$1/$2 worlds visited' },
-      passport_stamp_locked: { message: '$1 locked' },
-      passport_stamp_visited: { message: '$1 visited' },
-      passport_requirement_label: { message: 'Requires' },
-      ...Object.fromEntries(PLANET_RULES.map((rule) => [rule.requirement.key, { message: 'Any weather' }]))
+      expect(requested()).toEqual(['/public/assets/passport/endor.webp']);
+      expect(observer.watched.has(art[0])).toBe(true);
+      expect(observer.watched.has(art[2])).toBe(false);
     });
-
-    updatePassportUi(localization);
-
-    const before = [...document.querySelectorAll('.passport-stamp')];
-    const beforeArt = stampArt();
-    beforeArt[0].dispatchEvent(new Event('load'));
-    await sleep(80);
-    expect(loadedSources()).toHaveLength(2);
-
-    before[3].focus();
-    expect(document.activeElement).toBe(before[3]);
-
-    markPlanetVisited(PLANET_RULES[0].id);
-    updatePassportUi(localization);
-
-    const after = [...document.querySelectorAll('.passport-stamp')];
-    expect(after).toHaveLength(before.length);
-    after.forEach((stamp, index) => {
-      expect(stamp).toBe(before[index]);
-    });
-
-    expect(stampArt()[0]).toBe(beforeArt[0]);
-    expect(beforeArt[0].classList.contains('loaded')).toBe(true);
-    expect(loadedSources()).toHaveLength(2);
-    expect(document.activeElement).toBe(before[3]);
-
-    expect(after[0].classList.contains('visited')).toBe(true);
-    expect(after[0].classList.contains('locked')).toBe(false);
-  });
-
-  test('re-rendering still tracks unit changes and dropped requirement strings', () => {
-    const enMessages = JSON.parse(
-      readFileSync(join(import.meta.dir, '..', '..', '_locales', 'en', 'messages.json'), 'utf8')
-    );
-
-    updatePassportUi(createLocalizationMock(enMessages));
-    const hothIndex = PLANET_RULES.findIndex((rule) => rule.id === 'hoth');
-    const stamps = () => [...document.querySelectorAll('.passport-stamp')];
-    const hoth = stamps()[hothIndex];
-    expect(hoth.querySelector('.passport-stamp-requirement-text').textContent)
-      .toBe('Snow, or 32°F and colder');
-
-    setPreferredUnit('celsius');
-    updatePassportUi(createLocalizationMock(enMessages));
-
-    expect(stamps()[hothIndex]).toBe(hoth);
-    expect(hoth.querySelector('.passport-stamp-requirement-text').textContent)
-      .toBe('Snow, or 0°C and colder');
-
-    // a locale without requirement strings has to tear the tooltip back down
-    updatePassportUi(createLocalizationMock({ planet_hoth_name: { message: 'Hoth' } }));
-    expect(stamps()[hothIndex]).toBe(hoth);
-    expect(hoth.querySelector('.passport-stamp-requirement')).toBeNull();
-    expect(hoth.hasAttribute('aria-describedby')).toBe(false);
-    expect(hoth.tabIndex).toBe(-1);
-
-    // and bringing them back has to rebuild it
-    setPreferredUnit('fahrenheit');
-    updatePassportUi(createLocalizationMock(enMessages));
-    expect(stamps()[hothIndex]).toBe(hoth);
-    expect(hoth.querySelector('.passport-stamp-requirement-text').textContent)
-      .toBe('Snow, or 32°F and colder');
-    expect(hoth.tabIndex).toBe(0);
-    expect(hoth.getAttribute('aria-describedby')).toBe('passportRequirement-hoth');
   });
 });
 
-// #exploreMenu lives outside .newtab-extras, so hyperspace hiding has to reach it
+// These float over the page outside .newtab-extras, so hyperspace hiding has to reach them
 // explicitly, and has to survive updatePassportUi un-hiding the menu.
 describe('explore menu during hyperspace', () => {
-  function installHyperspaceChrome() {
-    const background = document.createElement('div');
-    background.id = 'background';
-    background.className = 'hyperspace';
+  const floating = () => ['.newtab-extras', '#googleAppsLauncher', '#kessillion', '#exploreMenu']
+    .map((selector) => document.querySelector(selector));
+  const hidden = () => floating().map((element) => element.classList.contains('hyperspace-hidden'));
 
-    const extras = document.createElement('section');
-    extras.className = 'newtab-extras';
+  let background;
 
-    const launcher = document.createElement('div');
-    launcher.id = 'googleAppsLauncher';
-    launcher.className = 'google-apps-launcher';
-
-    document.body.append(background, extras, launcher);
-    return { background, extras, launcher };
-  }
-
-  test('the explore menu and waffle hide alongside the newtab extras', () => {
-    const { background, extras, launcher } = installHyperspaceChrome();
+  beforeEach(() => {
+    background = byId('background');
+    background.classList.add('hyperspace');
     localStorage.setItem('showExtrasInHyperspace', 'false');
+  });
 
-    newtab.applyHyperspaceHidden(extras, background);
+  test('everything over the animation hides for it and comes back after it', async () => {
+    newtab.applyHyperspaceHidden(document.querySelector('.newtab-extras'), background);
+    expect(hidden()).toEqual([true, true, true, true]);
 
-    expect(extras.classList.contains('hyperspace-hidden')).toBe(true);
-    expect(launcher.classList.contains('hyperspace-hidden')).toBe(true);
-    expect(document.getElementById('exploreMenu').classList.contains('hyperspace-hidden')).toBe(true);
+    // observers are told in the order they were added, so the page has reacted by then
+    const changed = new Promise((resolve) => {
+      new MutationObserver(resolve).observe(background, { attributes: true });
+    });
+    background.classList.replace('hyperspace', 'tatooine');
+    await changed;
+    expect(hidden()).toEqual([false, false, false, false]);
   });
 
   test('updatePassportUi revealing the menu does not undo hyperspace hiding', () => {
-    const { background, extras } = installHyperspaceChrome();
-    localStorage.setItem('showExtrasInHyperspace', 'false');
+    newtab.applyHyperspaceHidden(document.querySelector('.newtab-extras'), background);
+    updatePassportUi(english);
 
-    newtab.applyHyperspaceHidden(extras, background);
-    updatePassportUi(createLocalizationMock({}));
-
-    const explore = document.getElementById('exploreMenu');
-    expect(explore.classList.contains('hidden')).toBe(false);
-    expect(explore.classList.contains('hyperspace-hidden')).toBe(true);
-  });
-
-  test('leaving hyperspace brings the menu back', async () => {
-    const { background, extras, launcher } = installHyperspaceChrome();
-    localStorage.setItem('showExtrasInHyperspace', 'false');
-
-    newtab.applyHyperspaceHidden(extras, background);
-    background.className = 'tatooine';
-    await sleep(60);
-
-    expect(extras.classList.contains('hyperspace-hidden')).toBe(false);
-    expect(launcher.classList.contains('hyperspace-hidden')).toBe(false);
-    expect(document.getElementById('exploreMenu').classList.contains('hyperspace-hidden')).toBe(false);
+    expect(isOpen('exploreMenu')).toBe(true);
+    expect(byId('exploreMenu').classList.contains('hyperspace-hidden')).toBe(true);
   });
 
   test('the setting keeps everything visible through hyperspace', () => {
-    const { background, extras, launcher } = installHyperspaceChrome();
     localStorage.setItem('showExtrasInHyperspace', 'true');
     // as left behind by a render before the user switched the setting on
-    [extras, launcher, document.getElementById('exploreMenu')]
-      .forEach((element) => element.classList.add('hyperspace-hidden'));
+    floating().forEach((element) => element.classList.add('hyperspace-hidden'));
 
-    newtab.applyHyperspaceHidden(extras, background);
-
-    expect(extras.classList.contains('hyperspace-hidden')).toBe(false);
-    expect(launcher.classList.contains('hyperspace-hidden')).toBe(false);
-    expect(document.getElementById('exploreMenu').classList.contains('hyperspace-hidden')).toBe(false);
-  });
-});
-
-describe('stamp art in a browser with IntersectionObserver', () => {
-  const realObserver = globalThis.IntersectionObserver;
-  let observers = [];
-
-  beforeEach(() => {
-    observers = [];
-    globalThis.IntersectionObserver = class {
-      constructor(callback, options) {
-        this.callback = callback;
-        this.options = options;
-        this.observed = [];
-        this.unobserved = [];
-        observers.push(this);
-      }
-      observe(element) { this.observed.push(element); }
-      unobserve(element) { this.unobserved.push(element); }
-      disconnect() {}
-    };
-  });
-
-  afterEach(() => {
-    if (realObserver) globalThis.IntersectionObserver = realObserver; else delete globalThis.IntersectionObserver;
-  });
-
-  test('art loads only for tiles that scroll into view', () => {
-    updatePassportUi(createLocalizationMock({}));
-    const [observer] = observers;
-    const art = stampArt();
-
-    expect(observers).toHaveLength(1);
-    expect(observer.observed).toHaveLength(PLANET_RULES.length);
-    // nothing is requested until a tile is actually on screen
-    expect(loadedSources()).toEqual([]);
-
-    observer.callback([
-      { isIntersecting: false, target: art[0] },
-      { isIntersecting: true, target: art[2] }
-    ], observer);
-
-    expect(loadedSources()).toEqual(['/public/assets/passport/endor.webp']);
-    expect(observer.unobserved).toEqual([art[2]]);
+    newtab.applyHyperspaceHidden(document.querySelector('.newtab-extras'), background);
+    expect(hidden()).toEqual([false, false, false, false]);
   });
 });

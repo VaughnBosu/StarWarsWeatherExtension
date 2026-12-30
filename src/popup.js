@@ -1,48 +1,101 @@
 import {
   clearWeatherCache,
   getManualLocation,
+  getPinnedLinks,
   getPreferredLanguage,
   getPreferredUnit,
   getShowExtrasInHyperspace,
   getShowGoogleApps,
+  getShowHyperspace,
   getShowSearchBar,
   getShowShortcuts,
+  readLastKnownWeather,
   setManualLocation,
   setPreferredLanguage,
   setPreferredUnit,
   setShowExtrasInHyperspace,
   setShowGoogleApps,
+  setShowHyperspace,
   setShowSearchBar,
   setShowShortcuts
 } from './storage.js';
 import { applyTranslations, invalidateLocalizationCache, loadLocalization } from './i18n.js';
 import { formatDisplayName } from './geo.js';
 import { fetchLocationSuggestions } from './location-details.js';
-import { requestOptionalPermissions } from './permissions.js';
+import {
+  hasOptionalPermissions,
+  releaseOptionalPermissions,
+  requestOptionalPermissions
+} from './permissions.js';
+import { initPinnedLinks, renderPinnedLinks } from './pinnedLinks.js';
 import { installErrorReporting, trackBeforeLeaving } from './telemetry.js';
+
+const NEUTRAL_SCENE = 'coruscantNight';
+const FIREFOX_LISTING = 'https://addons.mozilla.org/firefox/addon/star-wars-weather/';
 
 let currentLocalization = null;
 let manualLocationStatus = null;
+let manualLocationSearchId = 0;
 
 const SHOULD_INIT = !(typeof globalThis !== 'undefined' && globalThis.__SWW_SKIP_INIT__ === true);
 
 if (SHOULD_INIT && typeof document !== 'undefined') {
   installErrorReporting(currentPage());
+  showPlanet();
   document.addEventListener('DOMContentLoaded', initialize);
 }
 
 async function initialize() {
+  pointToFirefoxListing();
+  countTriviaClicks();
+  countSettingsClicks();
   attachUnitHandlers();
   attachLanguageHandlers();
   attachNewtabHandlers();
   attachManualLocationHandlers();
+  initPinnedLinks({ getLocalization: () => currentLocalization, onChange: syncHyperspaceCheckboxUi });
   await refreshLocalization(getPreferredLanguage());
   focusLinkedSection();
+}
+
+/** The planet from the last reading, in the colours theme.css keeps for it. */
+function showPlanet() {
+  const scene = readLastKnownWeather()?.planetClass ?? NEUTRAL_SCENE;
+  document.documentElement.dataset.scene = scene;
+  const picture = document.getElementById('planetPicture');
+  if (picture) {
+    picture.dataset.picture = scene;
+    picture.src = `/public/assets/${scene}.webp`;
+  }
+}
+
+/** The link in the page is Chrome's. */
+function pointToFirefoxListing() {
+  const link = document.getElementById('rateLink');
+  if (link && /Firefox\//.test(navigator.userAgent)) {
+    link.href = FIREFOX_LISTING;
+  }
 }
 
 /** The toolbar popup and the settings page both run this file. */
 function currentPage() {
   return window.location.pathname.endsWith('/popup.html') ? 'popup' : 'settings';
+}
+
+/** Only the settings page has the link. */
+function countTriviaClicks() {
+  document.getElementById('triviaLink')?.addEventListener('click', () => {
+    trackBeforeLeaving('trivia_opened', { surface: 'settings' });
+  });
+}
+
+/** Only the popup links to the settings page. */
+function countSettingsClicks() {
+  document.querySelectorAll('a[href^="./options.html"]').forEach((link) => {
+    link.addEventListener('click', () => {
+      trackBeforeLeaving('settings_opened', { surface: link.hash ? 'popup_pinned_links' : 'popup' });
+    });
+  });
 }
 
 /** Where a manual location change came from, to tell whether the new tab's prompt works. */
@@ -55,13 +108,10 @@ function isOpenedFromLocationPrompt() {
   return window.location.hash === '#location';
 }
 
-/** Coming from that prompt, the city search is ready to type in. */
+/** Coming from that prompt, or from the popup's pinned links entry, the box is ready to type in. */
 function focusLinkedSection() {
-  if (!isOpenedFromLocationPrompt()) {
-    return;
-  }
-
-  const input = document.getElementById('manualLocationInput');
+  const inputIds = { '#location': 'manualLocationInput', '#pinnedLinks': 'pinnedLinkUrl' };
+  const input = document.getElementById(inputIds[window.location.hash] ?? '');
   if (!input) {
     return;
   }
@@ -77,7 +127,7 @@ function attachUnitHandlers() {
       const value = event.target.value === 'celsius' ? 'celsius' : 'fahrenheit';
       setPreferredUnit(value);
       clearWeatherCache();
-      trackBeforeLeaving('setting_changed', { setting: 'unit', value, surface: 'popup' });
+      trackBeforeLeaving('setting_changed', { setting: 'unit', value, surface: currentPage() });
     });
   });
 }
@@ -88,14 +138,14 @@ function attachLanguageHandlers() {
     radio.addEventListener('change', async (event) => {
       const selected = event.target.value.toLowerCase();
       let language = 'en';
-      if (selected.startsWith('spanish') || selected === 'español') {
+      if (selected.startsWith('spanish')) {
         language = 'es';
-      } else if (selected.startsWith('chinese') || selected === '中文') {
+      } else if (selected.startsWith('chinese')) {
         language = 'zh';
       }
       setPreferredLanguage(language);
       clearWeatherCache();
-      trackBeforeLeaving('setting_changed', { setting: 'language', value: language, surface: 'popup' });
+      trackBeforeLeaving('setting_changed', { setting: 'language', value: language, surface: currentPage() });
       invalidateLocalizationCache(language);
       await refreshLocalization(language);
     });
@@ -106,13 +156,14 @@ async function refreshLocalization(language) {
   currentLocalization = await loadLocalization(language);
   applyTranslations(currentLocalization, { titleKey: 'popup_title' });
   synchroniseControls();
+  renderPinnedLinks(currentLocalization);
 
   // A search outcome on screen (no results, an error) stays, in the new language;
   // otherwise the box shows the resting status.
   const status = manualLocationStatus;
   populateManualLocationInput();
   if (status) {
-    renderManualLocationMessage(status.type, status.value);
+    renderManualLocationMessage(status);
   }
 }
 
@@ -149,6 +200,7 @@ function synchroniseControls() {
   const searchBarCheckbox = document.getElementById('showSearchBar');
   const shortcutsCheckbox = document.getElementById('showShortcuts');
   const googleAppsCheckbox = document.getElementById('showGoogleApps');
+  const hyperspaceCheckbox = document.getElementById('showHyperspace');
 
   if (searchBarCheckbox) {
     searchBarCheckbox.checked = showSearch;
@@ -159,25 +211,65 @@ function synchroniseControls() {
   if (googleAppsCheckbox) {
     googleAppsCheckbox.checked = showGoogleAppsVal;
   }
+  if (hyperspaceCheckbox) {
+    hyperspaceCheckbox.checked = getShowHyperspace();
+  }
 
-  syncHyperspaceCheckboxUi(showSearch || showShortcutsVal);
+  syncHyperspaceCheckboxUi();
+  syncHistorySuggestionsUi();
 }
 
-function syncHyperspaceCheckboxUi(eitherVisible) {
+/** The nested option needs both the animation and something to show during it. */
+function syncHyperspaceCheckboxUi() {
   const extrasInHyperspaceCheckbox = document.getElementById('showExtrasInHyperspace');
   if (!extrasInHyperspaceCheckbox) return;
-  extrasInHyperspaceCheckbox.disabled = !eitherVisible;
-  extrasInHyperspaceCheckbox.closest('label').style.display = eitherVisible ? '' : 'none';
-  if (!eitherVisible) {
-    extrasInHyperspaceCheckbox.checked = false;
+  const hasExtras = getShowSearchBar() || getShowShortcuts() || getPinnedLinks().length > 0;
+  const available = hasExtras && getShowHyperspace();
+  // Only a missing extra resets the choice; with the animation off it is kept for later.
+  if (!hasExtras) {
     setShowExtrasInHyperspace(false);
-  } else {
-    extrasInHyperspaceCheckbox.checked = getShowExtrasInHyperspace();
+  }
+  extrasInHyperspaceCheckbox.disabled = !available;
+  extrasInHyperspaceCheckbox.closest('label').style.display = available ? '' : 'none';
+  extrasInHyperspaceCheckbox.checked = getShowExtrasInHyperspace();
+}
+
+/**
+ * The browser's history permission is the setting itself, so there is nothing to store.
+ * Access already given can be given back here even with the search bar off.
+ */
+async function syncHistorySuggestionsUi() {
+  const option = document.getElementById('historySuggestionsOption');
+  const checkbox = document.getElementById('showHistorySuggestions');
+  if (!option || !checkbox) return;
+  const granted = await hasOptionalPermissions(['history']);
+  const hadFocus = option.contains(document.activeElement);
+  checkbox.checked = granted;
+  option.hidden = !granted && !getShowSearchBar();
+  // giving access back can hide the box in use; the toggle it hangs from is next to it
+  if (option.hidden && hadFocus) {
+    document.getElementById('showSearchBar')?.focus();
   }
 }
 
+async function handleHistorySuggestionsToggle(checkbox) {
+  clearPermissionHint(checkbox);
+  const enabled = checkbox.checked;
+  // nothing may be awaited before the request, or the browser no longer sees a click behind it
+  const done = enabled
+    ? await requestOptionalPermissions(['history'])
+    : await releaseOptionalPermissions(['history']);
+  if (done) {
+    trackBeforeLeaving('setting_changed', { setting: 'historySuggestions', enabled, surface: currentPage() });
+  } else if (enabled) {
+    trackBeforeLeaving('permission_refused', { permission: 'history', surface: currentPage() });
+    showPermissionHint(checkbox);
+  }
+  await syncHistorySuggestionsUi();
+}
+
 /** A toggle whose feature needs an optional permission; a declined request unchecks it. */
-function attachPermissionedToggle(checkbox, { permissions, deniedKey, setting, store }) {
+function attachPermissionedToggle(checkbox, { permissions, setting, store }) {
   if (!checkbox) {
     return;
   }
@@ -186,48 +278,59 @@ function attachPermissionedToggle(checkbox, { permissions, deniedKey, setting, s
     clearPermissionHint(checkbox);
     if (checkbox.checked && !(await requestOptionalPermissions(permissions))) {
       checkbox.checked = false;
-      showPermissionHint(checkbox, deniedKey);
+      trackBeforeLeaving('permission_refused', { permission: permissions[0], surface: currentPage() });
+      showPermissionHint(checkbox);
       return;
     }
     store(checkbox.checked);
-    trackBeforeLeaving('setting_changed', { setting, enabled: checkbox.checked, surface: 'popup' });
-    syncHyperspaceCheckboxUi(getShowSearchBar() || getShowShortcuts());
+    trackBeforeLeaving('setting_changed', { setting, enabled: checkbox.checked, surface: currentPage() });
+    syncHyperspaceCheckboxUi();
   });
 }
 
 function attachNewtabHandlers() {
-  attachPermissionedToggle(document.getElementById('showSearchBar'), {
-    permissions: ['search', 'history'],
-    deniedKey: 'popup_permission_denied_search',
-    setting: 'searchBar',
-    store: setShowSearchBar
+  document.getElementById('showSearchBar')?.addEventListener('change', (event) => {
+    setShowSearchBar(event.target.checked);
+    trackBeforeLeaving('setting_changed', { setting: 'searchBar', enabled: event.target.checked, surface: currentPage() });
+    syncHyperspaceCheckboxUi();
+    syncHistorySuggestionsUi();
   });
+
+  document.getElementById('showHistorySuggestions')?.addEventListener('change', (event) => {
+    handleHistorySuggestionsToggle(event.target);
+  });
+
   attachPermissionedToggle(document.getElementById('showShortcuts'), {
     permissions: ['topSites'],
-    deniedKey: 'popup_permission_denied_shortcuts',
     setting: 'shortcuts',
     store: setShowShortcuts
   });
 
   document.getElementById('showGoogleApps')?.addEventListener('change', (event) => {
     setShowGoogleApps(event.target.checked);
-    trackBeforeLeaving('setting_changed', { setting: 'googleApps', enabled: event.target.checked, surface: 'popup' });
+    trackBeforeLeaving('setting_changed', { setting: 'googleApps', enabled: event.target.checked, surface: currentPage() });
+  });
+
+  document.getElementById('showHyperspace')?.addEventListener('change', (event) => {
+    setShowHyperspace(event.target.checked);
+    trackBeforeLeaving('setting_changed', { setting: 'hyperspace', enabled: event.target.checked, surface: currentPage() });
+    syncHyperspaceCheckboxUi();
   });
 
   document.getElementById('showExtrasInHyperspace')?.addEventListener('change', (event) => {
     setShowExtrasInHyperspace(event.target.checked);
-    trackBeforeLeaving('setting_changed', { setting: 'extrasInHyperspace', enabled: event.target.checked, surface: 'popup' });
+    trackBeforeLeaving('setting_changed', { setting: 'extrasInHyperspace', enabled: event.target.checked, surface: currentPage() });
   });
 }
 
-function showPermissionHint(checkbox, messageKey) {
+function showPermissionHint(checkbox) {
   const label = checkbox.closest('label');
   if (!label) return;
   clearPermissionHint(checkbox);
   const hint = document.createElement('p');
   hint.className = 'permission-hint';
-  const localized = currentLocalization?.getMessage(messageKey);
-  hint.textContent = localized || 'Permission required. Toggle this on again to re-request.';
+  hint.setAttribute('role', 'status');
+  hint.textContent = currentLocalization?.getMessage('onboarding_sites_refused') || 'Off until you allow it';
   label.insertAdjacentElement('afterend', hint);
 }
 
@@ -264,9 +367,12 @@ async function handleManualLocationSearch(input) {
     return;
   }
 
+  // an answer to an earlier search is out of date from here, even if the box is empty
+  manualLocationSearchId += 1;
+  const searchId = manualLocationSearchId;
   const query = input.value.trim();
   if (!query) {
-    renderManualLocationStatus();
+    populateManualLocationInput();
     return;
   }
 
@@ -274,18 +380,23 @@ async function handleManualLocationSearch(input) {
 
   try {
     const results = await fetchLocationSuggestions(query);
+    if (searchId !== manualLocationSearchId) return;
     renderManualLocationOptions(results);
   } catch (error) {
     console.error('Manual location search failed', error);
+    if (searchId !== manualLocationSearchId) return;
     renderManualLocationMessage('error');
   }
 }
 
 function handleManualLocationClear() {
+  manualLocationSearchId += 1;
   setManualLocation(null);
   clearWeatherCache();
   trackBeforeLeaving('manual_location_changed', { action: 'cleared', source: manualLocationSource() });
   populateManualLocationInput();
+  // the button that was pressed is gone now
+  document.getElementById('manualLocationInput')?.focus();
 }
 
 function populateManualLocationInput() {
@@ -299,13 +410,28 @@ function populateManualLocationInput() {
   renderManualLocationStatus();
 }
 
-/** The resting message under the search box: the chosen city, or automatic location. */
+/** A chosen city is already in the box, so only automatic location has something to say. */
 function renderManualLocationStatus() {
-  const manualLocation = getManualLocation();
-  if (manualLocation) {
-    renderManualLocationMessage('selected', manualLocation.displayName || manualLocation.name || '');
-  } else {
-    renderManualLocationMessage('auto');
+  const isAutomatic = !getManualLocation();
+  const clearButton = document.getElementById('manualLocationClear');
+  if (clearButton) {
+    clearButton.hidden = isAutomatic;
+  }
+  renderManualLocationMessage(isAutomatic ? 'auto' : 'none');
+  if (isAutomatic) {
+    warnIfLocationIsBlocked();
+  }
+}
+
+async function warnIfLocationIsBlocked() {
+  let permission = null;
+  try {
+    permission = await navigator.permissions.query({ name: 'geolocation' });
+  } catch {
+    // the browser will not say
+  }
+  if (permission?.state === 'denied' && manualLocationStatus === 'auto') {
+    renderManualLocationMessage('blocked');
   }
 }
 
@@ -323,7 +449,7 @@ function renderManualLocationOptions(results) {
     return;
   }
 
-  results.forEach((result, index) => {
+  results.forEach((result) => {
     if (typeof result.lat !== 'number' || typeof result.lon !== 'number') {
       return;
     }
@@ -335,8 +461,6 @@ function renderManualLocationOptions(results) {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'selection-option';
-    button.setAttribute('role', 'option');
-    button.setAttribute('data-index', String(index));
     button.textContent = displayName;
     button.addEventListener('click', () => {
       setManualLocation({
@@ -354,6 +478,8 @@ function renderManualLocationOptions(results) {
         source: manualLocationSource()
       });
       populateManualLocationInput();
+      // the option that was pressed is gone now
+      document.getElementById('manualLocationInput')?.focus();
     });
 
     container.appendChild(button);
@@ -368,24 +494,20 @@ function getManualLocationResultsContainer() {
   return document.getElementById('manualLocationResults');
 }
 
-function renderManualLocationMessage(type, value) {
+function renderManualLocationMessage(type) {
   const container = getManualLocationResultsContainer();
   if (!container) {
     return;
   }
 
-  if (type !== 'none') {
-    manualLocationStatus = { type, value };
-  } else {
-    manualLocationStatus = null;
-  }
+  manualLocationStatus = type === 'none' ? null : type;
 
   if (type === 'none') {
     container.innerHTML = '';
     return;
   }
 
-  const messageText = getManualLocationStatusText(type, value);
+  const messageText = getManualLocationStatusText(type);
   container.innerHTML = '';
 
   if (!messageText) {
@@ -395,25 +517,31 @@ function renderManualLocationMessage(type, value) {
   const messageElement = document.createElement('p');
   messageElement.className = 'selection-message';
   messageElement.textContent = messageText;
+  if (type === 'blocked') {
+    const help = document.createElement('a');
+    help.href = './FAQ.html#location-services';
+    help.target = '_blank';
+    help.rel = 'noopener';
+    help.textContent = currentLocalization?.getMessage('onboarding_unblock') || 'How to unblock it';
+    messageElement.append(' ', help);
+  }
   container.appendChild(messageElement);
 }
 
-function getManualLocationStatusText(type, value) {
+function getManualLocationStatusText(type) {
   const localization = currentLocalization;
 
   switch (type) {
     case 'searching':
-      return localization?.getMessage('popup_manual_location_searching') || 'Searching...';
+      return localization?.getMessage('popup_manual_location_searching') || 'Searching…';
     case 'no_results':
-      return localization?.getMessage('popup_manual_location_no_results') || 'No matching cities found.';
+      return localization?.getMessage('popup_manual_location_no_results') || 'Can’t find that city.';
     case 'error':
-      return localization?.getMessage('popup_manual_location_error') || 'Could not retrieve cities. Please try again.';
-    case 'selected': {
-      const name = value || '';
-      return localization?.getMessage('popup_manual_location_selected', [name]) || `Manual location set to ${name}.`;
-    }
+      return localization?.getMessage('onboarding_search_error') || 'City search isn’t working. Try again in a minute.';
     case 'auto':
-      return localization?.getMessage('popup_manual_location_auto') || 'Using automatic location.';
+      return localization?.getMessage('popup_manual_location_auto') || 'Using your location.';
+    case 'blocked':
+      return localization?.getMessage('onboarding_blocked') || 'Your location is blocked.';
     case 'none':
     default:
       return '';
@@ -424,12 +552,13 @@ export {
   attachLanguageHandlers,
   attachNewtabHandlers,
   attachUnitHandlers,
-  clearPermissionHint,
+  countSettingsClicks,
   handleManualLocationClear,
   handleManualLocationSearch,
   initialize,
+  pointToFirefoxListing,
   refreshLocalization,
   renderManualLocationMessage,
   renderManualLocationOptions,
-  showPermissionHint
+  showPlanet
 };

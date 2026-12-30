@@ -1,171 +1,102 @@
 <!DOCTYPE html>
-<html>
+<html lang="en" data-scene="tatooine">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Star Wars Weather</title>
+    <link rel="stylesheet" href="./theme.css">
     <link rel="stylesheet" href="./onboarding.css">
 </head>
 <body>
-    <div class="onboarding">
-        <!-- Step indicator -->
-        <div class="step-indicator">
-            <span class="dot dot--active" data-dot="1"></span>
-            <span class="dot" data-dot="2"></span>
-            <span class="dot" data-dot="3"></span>
-            <span class="dot" data-dot="4"></span>
+    <!-- One page with one headline. `data-show` lists the views an element belongs to:
+         start, asking, locating, loading, city, planet. -->
+    <main class="page" id="page">
+        <div class="art" id="art" aria-hidden="true">
+            <img class="art__picture art__picture--on" data-picture="tatooine" src="./assets/tatooine.webp" alt="">
         </div>
 
-        <!-- STEP 1: Welcome + Language -->
-        <section class="onboarding-step step--active" data-step="1">
-            <img class="onboarding__logo" src="./assets/logo.webp" alt="Star Wars Weather">
-            <h1 class="onboarding__title" data-i18n="onboarding_welcome_title"></h1>
-            <p class="onboarding__subtitle" data-i18n="onboarding_welcome_subtitle"></p>
-            <div class="language-selector">
-                <label class="radio-option">
-                    <input type="radio" name="onboarding-lang" value="en" checked>
-                    <span data-i18n="language_english_label"></span>
-                </label>
-                <label class="radio-option">
-                    <input type="radio" name="onboarding-lang" value="es">
-                    <span data-i18n="language_spanish_label"></span>
-                </label>
-                <label class="radio-option">
-                    <input type="radio" name="onboarding-lang" value="zh">
-                    <span data-i18n="language_chinese_label"></span>
-                </label>
-            </div>
-            <button type="button" class="onboarding__btn onboarding__btn--primary" id="startSetup" data-i18n="onboarding_welcome_cta"></button>
-        </section>
-
-        <!-- STEP 2: Location Choice -->
-        <section class="onboarding-step" data-step="2">
-            <h2 class="onboarding__title" data-i18n="onboarding_location_title"></h2>
-            <p class="onboarding__subtitle" data-i18n="onboarding_location_subtitle"></p>
-
-            <!-- Two-card choice -->
-            <div class="location-choices" id="locationChoices">
-                <button type="button" class="location-choice" id="chooseAutoLocation">
-                    <span class="location-choice__icon"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg></span>
-                    <span class="location-choice__label" data-i18n="onboarding_location_auto_label"></span>
-                    <span class="location-choice__hint" data-i18n="onboarding_location_auto_hint"></span>
-                </button>
-                <button type="button" class="location-choice" id="chooseManualLocation">
-                    <span class="location-choice__icon"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></span>
-                    <span class="location-choice__label" data-i18n="onboarding_location_manual_label"></span>
-                    <span class="location-choice__hint" data-i18n="onboarding_location_manual_hint"></span>
-                </button>
+        <div class="stage">
+            <div class="top">
+                <p class="top__name" data-show="start asking" data-i18n="popup_title" hidden>Star Wars Weather</p>
+                <button type="button" class="link" id="cityBack" data-show="city" data-i18n="onboarding_back" hidden></button>
+                <button type="button" class="link" id="changeCity" data-show="planet" hidden></button>
+                <fieldset class="languages" data-show="start asking city planet" hidden>
+                    <legend class="visually-hidden" data-i18n="onboarding_language_label"></legend>
+                    <label class="language"><input type="radio" name="onboarding-lang" value="en"><span lang="en">English</span></label>
+                    <label class="language"><input type="radio" name="onboarding-lang" value="es"><span lang="es">Español</span></label>
+                    <label class="language"><input type="radio" name="onboarding-lang" value="zh"><span lang="zh-TW">繁體中文</span></label>
+                </fieldset>
             </div>
 
-            <!-- Auto-location status (hidden by default) -->
-            <div class="auto-location-status hidden" id="autoLocationStatus">
-                <div class="spinner" id="autoSpinner"></div>
-                <p class="status-message" id="autoLocationMessage" data-i18n="onboarding_auto_detecting"></p>
-                <div class="status-actions hidden" id="autoLocationActions"></div>
+            <div class="words">
+                <h1 class="headline" id="headline" tabindex="-1"></h1>
 
-                <!-- Troubleshooting (hidden until error) -->
-                <div class="troubleshoot hidden" id="troubleshoot">
-                    <button type="button" class="troubleshoot__toggle" id="troubleshootToggle" data-i18n="onboarding_troubleshoot_toggle"></button>
-                    <div class="troubleshoot__content">
-                        <div class="troubleshoot__section">
-                            <strong data-i18n="onboarding_troubleshoot_chrome_title"></strong>
-                            <p data-i18n="onboarding_troubleshoot_chrome_steps"></p>
-                        </div>
-                        <div class="troubleshoot__section">
-                            <strong data-i18n="onboarding_troubleshoot_mac_title"></strong>
-                            <p data-i18n="onboarding_troubleshoot_mac_steps"></p>
-                        </div>
-                        <div class="troubleshoot__section">
-                            <strong data-i18n="onboarding_troubleshoot_windows_title"></strong>
-                            <p data-i18n="onboarding_troubleshoot_windows_steps"></p>
-                        </div>
-                        <p class="troubleshoot__faq-link" data-i18n-html="onboarding_troubleshoot_faq_link"></p>
+                <div class="actions" data-show="start" hidden>
+                    <button type="button" class="button" id="chooseAutoLocation" data-i18n="onboarding_use_location"></button>
+                    <button type="button" class="link" id="chooseManualLocation" data-i18n="onboarding_type_city"></button>
+                </div>
+
+                <div class="actions" data-show="asking locating loading" hidden>
+                    <button type="button" class="link" id="typeCityInstead" data-i18n="onboarding_type_city_instead"></button>
+                </div>
+
+                <div class="city" data-show="city" hidden>
+                    <input type="text" class="city__input" id="manualLocationInput" role="combobox"
+                        data-i18n-placeholder="onboarding_city"
+                        aria-labelledby="headline" aria-describedby="cityMessage" aria-autocomplete="list"
+                        aria-expanded="false" aria-controls="cityResults"
+                        autocomplete="off" autocapitalize="words" spellcheck="false" maxlength="80">
+                    <ul class="city__results" id="cityResults" role="listbox" aria-labelledby="headline" hidden></ul>
+                    <p class="city__message" id="cityMessage" role="status"></p>
+                    <div class="actions actions--links">
+                        <a class="link" id="unblockLink" href="./FAQ.html#location-services" target="_blank" rel="noopener" data-i18n="onboarding_unblock"></a>
+                        <button type="button" class="link" id="retryLocation"></button>
+                        <button type="button" class="link" id="skipCity" data-i18n="onboarding_skip"></button>
                     </div>
                 </div>
 
-                <button type="button" class="onboarding__btn--link hidden" id="autoBackToChoices" data-i18n="onboarding_back_to_choices"></button>
-            </div>
-
-            <!-- Manual search (hidden by default) -->
-            <div class="manual-search hidden" id="manualSearchArea">
-                <div class="manual-search__input-row">
-                    <input type="text" id="manualLocationInput" class="text-input" data-i18n-placeholder="onboarding_manual_search_placeholder">
-                    <button type="button" class="onboarding__btn onboarding__btn--primary" id="manualSearchBtn" data-i18n="onboarding_manual_search_btn"></button>
-                </div>
-                <div id="manualSearchResults" class="selection-list" role="listbox"></div>
-                <button type="button" class="onboarding__btn--link" id="manualBackToChoices" data-i18n="onboarding_back_to_choices"></button>
-            </div>
-        </section>
-
-        <!-- STEP 3: Preferences -->
-        <section class="onboarding-step" data-step="3">
-            <h2 class="onboarding__title" data-i18n="onboarding_prefs_title"></h2>
-            <p class="onboarding__subtitle" data-i18n="onboarding_prefs_subtitle"></p>
-
-            <div class="preference-groups">
-                <!-- Temperature units -->
-                <div class="preference-group">
-                    <p class="preference-group__label" data-i18n="onboarding_prefs_units_label"></p>
-                    <div class="radio-group">
-                        <label class="radio-option">
-                            <input type="radio" name="onboarding-unit" value="fahrenheit" checked>
-                            <span data-i18n="units_fahrenheit_label"></span>
+                <div class="options" data-show="planet" hidden>
+                    <fieldset class="units">
+                        <legend class="visually-hidden" data-i18n="onboarding_units_label"></legend>
+                        <label class="unit">
+                            <input type="radio" name="onboarding-unit" value="fahrenheit">
+                            <span class="unit__value" id="unitFahrenheit"></span>
                         </label>
-                        <label class="radio-option">
+                        <label class="unit">
                             <input type="radio" name="onboarding-unit" value="celsius">
-                            <span data-i18n="units_celsius_label"></span>
+                            <span class="unit__value" id="unitCelsius"></span>
                         </label>
-                    </div>
-                </div>
-
-                <!-- Search bar -->
-                <div class="preference-group" id="searchBarGroup">
-                    <label class="checkbox-row">
-                        <input type="checkbox" id="onboardingSearchBar">
-                        <div class="checkbox-row__text">
-                            <span class="checkbox-row__label" data-i18n="onboarding_prefs_search_label"></span>
-                            <span class="checkbox-row__hint" data-i18n="onboarding_prefs_search_hint"></span>
+                    </fieldset>
+                    <fieldset class="switches">
+                        <legend class="switches__title" data-i18n="onboarding_show"></legend>
+                        <div class="switch">
+                            <label class="switch__row">
+                                <input type="checkbox" role="switch" id="onboardingSearchBar">
+                                <span class="switch__track"></span>
+                                <span class="switch__name" data-i18n="onboarding_search_bar"></span>
+                            </label>
                         </div>
-                    </label>
-                </div>
-
-                <!-- Shortcuts -->
-                <div class="preference-group" id="shortcutsGroup">
-                    <label class="checkbox-row">
-                        <input type="checkbox" id="onboardingShortcuts">
-                        <div class="checkbox-row__text">
-                            <span class="checkbox-row__label" data-i18n="onboarding_prefs_shortcuts_label"></span>
-                            <span class="checkbox-row__hint" data-i18n="onboarding_prefs_shortcuts_hint"></span>
+                        <div class="switch">
+                            <label class="switch__row">
+                                <input type="checkbox" role="switch" id="onboardingShortcuts" aria-describedby="sitesNote">
+                                <span class="switch__track"></span>
+                                <span class="switch__name" data-i18n="onboarding_sites"></span>
+                            </label>
+                            <p class="switch__note" id="sitesNote" role="status"></p>
                         </div>
-                    </label>
-                </div>
-
-                <!-- Google apps -->
-                <div class="preference-group" id="googleAppsGroup">
-                    <label class="checkbox-row">
-                        <input type="checkbox" id="onboardingGoogleApps">
-                        <div class="checkbox-row__text">
-                            <span class="checkbox-row__label" data-i18n="onboarding_prefs_google_apps_label"></span>
-                            <span class="checkbox-row__hint" data-i18n="onboarding_prefs_google_apps_hint"></span>
+                        <div class="switch">
+                            <label class="switch__row">
+                                <input type="checkbox" role="switch" id="onboardingGoogleApps">
+                                <span class="switch__track"></span>
+                                <span class="switch__name" data-i18n="onboarding_google_apps"></span>
+                            </label>
                         </div>
-                    </label>
+                    </fieldset>
+                    <button type="button" class="button" id="openNewTab" data-i18n="onboarding_open"></button>
                 </div>
             </div>
-
-            <button type="button" class="onboarding__btn onboarding__btn--primary" id="prefsNext" data-i18n="onboarding_prefs_continue"></button>
-        </section>
-
-        <!-- STEP 4: Done -->
-        <section class="onboarding-step" data-step="4">
-            <h2 class="onboarding__title" data-i18n="onboarding_done_title"></h2>
-            <p class="onboarding__subtitle" data-i18n="onboarding_done_subtitle"></p>
-            <div class="summary" id="summary"></div>
-            <p class="onboarding__hint" data-i18n="onboarding_done_hint"></p>
-            <p class="onboarding__hint" data-i18n-html="onboarding_done_bookmarks_tip"></p>
-            <p class="onboarding__hint" data-i18n-html="onboarding_done_faq_link"></p>
-            <button type="button" class="onboarding__btn onboarding__btn--primary" id="openNewTab" data-i18n="onboarding_done_cta"></button>
-        </section>
-    </div>
+        </div>
+    </main>
 
     <script type="module" src="/src/env.js"></script>
     <script type="module" src="/src/onboarding.js"></script>

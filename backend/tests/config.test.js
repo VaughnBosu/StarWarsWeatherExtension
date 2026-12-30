@@ -30,26 +30,71 @@ describe('runtime configuration', () => {
     });
   });
 
-  test('reads overrides from the environment', () => {
-    const config = loadConfig({
-      ...required,
+  // A misspelled name would silently leave production on the default.
+  test('every setting can be overridden from the environment', () => {
+    expect(loadConfig({
+      CACHE_TABLE_NAME: 'other-table',
+      PROVIDER_API_KEY: 'inline-key',
+      PROVIDER_SECRET_ID: 'other-secret',
+      PROVIDER_SECRET_JSON_FIELD: 'token',
+      PROVIDER_BASE_URL: 'https://provider.example.test',
+      UPSTREAM_TIMEOUT_MS: '1500',
+      UPSTREAM_MAX_BYTES: '2048',
       WEATHER_FRESH_SECONDS: '600',
+      WEATHER_STALE_SECONDS: '7200',
+      PLACE_POSITIVE_SECONDS: '100000',
+      PLACE_NEGATIVE_SECONDS: '5000',
+      CACHE_LEASE_SECONDS: '9',
+      CACHE_LEASE_WAIT_MS: '100',
+      CACHE_LEASE_WAIT_ATTEMPTS: '4',
+      PROVIDER_MINUTE_LIMIT: '11',
       PROVIDER_BURST_LIMIT: '3',
-      CLIENT_UPSTREAM_LIMIT: '60',
-      CLIENT_UPSTREAM_DAILY_LIMIT: '300',
-      CLIENT_RATE_PEPPER: 'p'.repeat(32)
+      PROVIDER_DAILY_LIMIT: '222',
+      PROVIDER_MONTHLY_LIMIT: '3333',
+      PROVIDER_429_COOLDOWN_SECONDS: '90',
+      CLIENT_UPSTREAM_LIMIT: '45',
+      CLIENT_UPSTREAM_WINDOW_SECONDS: '120',
+      CLIENT_UPSTREAM_DAILY_LIMIT: '250',
+      CLIENT_RATE_PEPPER: 'p'.repeat(32),
+      METRIC_NAMESPACE: 'Other/Namespace'
+    })).toEqual({
+      tableName: 'other-table',
+      inlineApiKey: 'inline-key',
+      secretId: 'other-secret',
+      secretJsonField: 'token',
+      providerBaseUrl: 'https://provider.example.test',
+      upstreamTimeoutMs: 1500,
+      upstreamMaxBytes: 2048,
+      weatherFreshSeconds: 600,
+      weatherStaleSeconds: 7200,
+      placePositiveSeconds: 100000,
+      placeNegativeSeconds: 5000,
+      leaseSeconds: 9,
+      leaseWaitMs: 100,
+      leaseWaitAttempts: 4,
+      quotaLimits: { minute: 11, burst: 3, day: 222, month: 3333 },
+      providerCooldownSeconds: 90,
+      clientUpstreamLimit: 45,
+      clientUpstreamWindowSeconds: 120,
+      clientUpstreamDailyLimit: 250,
+      clientRatePepper: 'p'.repeat(32),
+      namespace: 'Other/Namespace'
     });
-    expect(config.weatherFreshSeconds).toBe(600);
-    expect(config.quotaLimits.burst).toBe(3);
-    expect(config.clientUpstreamLimit).toBe(60);
-    expect(config.clientUpstreamDailyLimit).toBe(300);
   });
 
-  test('requires a table and a credential source; an inline key takes precedence', () => {
+  test('a blank number or credential counts as unset', () => {
+    expect(loadConfig({
+      ...required, CACHE_LEASE_SECONDS: '', PROVIDER_API_KEY: '  ', METRIC_NAMESPACE: ' '
+    })).toEqual(loadConfig(required));
+    expect(() => loadConfig({ ...required, CACHE_TABLE_NAME: '  ' })).toThrow('CACHE_TABLE_NAME');
+    expect(() => loadConfig({ CACHE_TABLE_NAME: 'cache', PROVIDER_SECRET_ID: ' ' })).toThrow('PROVIDER_SECRET_ID');
+  });
+
+  test('requires a table and either a secret id or an inline key', () => {
     expect(() => loadConfig({ PROVIDER_SECRET_ID: 'secret' })).toThrow('CACHE_TABLE_NAME');
     expect(() => loadConfig({ CACHE_TABLE_NAME: 'cache' })).toThrow('PROVIDER_SECRET_ID');
-    expect(loadConfig({ CACHE_TABLE_NAME: 'cache', PROVIDER_API_KEY: 'inline' }).secretId).toBeNull();
-    expect(loadConfig({ ...required, PROVIDER_API_KEY: 'inline-wins' }).inlineApiKey).toBe('inline-wins');
+    expect(loadConfig({ CACHE_TABLE_NAME: 'cache', PROVIDER_API_KEY: ' inline\n' }))
+      .toMatchObject({ inlineApiKey: 'inline', secretId: null });
   });
 
   test.each([

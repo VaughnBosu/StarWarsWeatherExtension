@@ -1,353 +1,445 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { DynamoStore } from '../src/dynamo-store.js';
 
 class GetCommand { constructor(input) { this.input = input; } }
 class UpdateCommand { constructor(input) { this.input = input; } }
-const conditional = () => Object.assign(new Error('conditional'), { name: 'ConditionalCheckFailedException' });
+const awsError = (name) => Object.assign(new Error(name), { name });
 
-function quotaClient() {
-  let item = null;
-  const calls = [];
+const COMPARE = {
+  '=': (left, right) => left === right,
+  '<': (left, right) => left < right,
+  '<=': (left, right) => left <= right
+};
+
+/**
+ * An in-memory table that evaluates the expressions the store sends, so the tests check what
+ * a write does rather than how it is spelled. Like DynamoDB it applies each write atomically,
+ * fails a comparison with a missing attribute, rejects undeclared or unused placeholders, and
+ * may answer a read that is not strongly consistent with the previous version of an item.
+ */
+function fakeTable() {
+  const items = new Map();
+  const previous = new Map();
+  const updates = [];
+
+  function update({ Key, UpdateExpression, ConditionExpression, ExpressionAttributeNames, ExpressionAttributeValues }) {
+    const item = items.get(Key.pk) ?? {};
+    const unused = new Set([...Object.keys(ExpressionAttributeNames), ...Object.keys(ExpressionAttributeValues)]);
+    const resolve = (declared, placeholder) => {
+      if (!(placeholder in declared)) throw awsError(`ValidationException: ${placeholder}`);
+      unused.delete(placeholder);
+      return declared[placeholder];
+    };
+    const name = (placeholder) => resolve(ExpressionAttributeNames, placeholder);
+    const value = (placeholder) => resolve(ExpressionAttributeValues, placeholder);
+
+    const evaluate = (expression) => expression.split(' OR ')
+      .map((side) => side.split(' AND ').map((term) => {
+        if (term !== 'true' && term !== 'false') throw awsError(`ValidationException: ${term}`);
+        return term === 'true';
+      }).every(Boolean))
+      .some(Boolean);
+    let condition = ConditionExpression
+      .replace(/attribute_not_exists\((#\w+)\)/g, (_, attribute) => item[name(attribute)] === undefined)
+      .replace(/(#\w+) (<=|<|=) (:\w+)/g, (_, attribute, operator, operand) => {
+        const [left, right] = [item[name(attribute)], value(operand)];
+        return left !== undefined && COMPARE[operator](left, right);
+      });
+    while (condition.includes('(')) condition = condition.replace(/\(([^()]*)\)/g, (_, inner) => evaluate(inner));
+    const allowed = evaluate(condition);
+
+    const next = { ...item, ...Key };
+    for (const [, clause, body] of UpdateExpression.matchAll(/(SET|ADD|REMOVE) (.*?)(?= (?:SET|ADD|REMOVE) |$)/g)) {
+      for (const action of body.split(', ')) {
+        const [, attribute, operand] = action.match(/^(#\w+)(?: (?:= )?(:\w+))?$/) ?? [];
+        if (!attribute) throw awsError(`ValidationException: ${action}`);
+        if (clause === 'REMOVE') delete next[name(attribute)];
+        else if (clause === 'SET') next[name(attribute)] = value(operand);
+        else next[name(attribute)] = (next[name(attribute)] ?? 0) + value(operand);
+      }
+    }
+    if (unused.size > 0) throw awsError(`ValidationException: unused ${[...unused]}`);
+    if (!allowed) throw awsError('ConditionalCheckFailedException');
+    previous.set(Key.pk, items.get(Key.pk));
+    items.set(Key.pk, next);
+  }
+
   return {
-    calls,
-    get item() { return item; },
+    updates,
+    item: (key) => items.get(key),
     async send(command) {
-      calls.push(command);
-      const input = command.input;
-      if (command instanceof GetCommand) return { Item: item ? structuredClone(item) : undefined };
-      if (input.Key.pk !== 'CONTROL#PROVIDER_QUOTA') return {};
-      if (input.ExpressionAttributeValues[':cooldownUntil'] !== undefined) {
-        const requested = input.ExpressionAttributeValues[':cooldownUntil'];
-        if (item?.cooldownUntil >= requested) throw conditional();
-        item = item ?? { pk: 'CONTROL#PROVIDER_QUOTA' };
-        item.cooldownUntil = requested;
-        item.updatedAt = input.ExpressionAttributeValues[':updatedAt'];
-        item.version = (item.version ?? 0) + 1;
-        return {};
+      const { input } = command;
+      if (input.TableName !== 'cache') throw awsError('ResourceNotFoundException');
+      if (command instanceof GetCommand) {
+        return { Item: structuredClone((input.ConsistentRead ? items : previous).get(input.Key.pk)) };
       }
-      const expected = input.ExpressionAttributeValues[':expectedVersion'];
-      if (expected === undefined ? item !== null : item?.version !== expected) throw conditional();
-      item = item ?? { pk: 'CONTROL#PROVIDER_QUOTA' };
-      for (const [placeholder, name] of Object.entries(input.ExpressionAttributeNames)) {
-        const valueKey = placeholder === '#version' ? ':nextVersion' : `:${placeholder.slice(1)}`;
-        if (valueKey in input.ExpressionAttributeValues) item[name] = input.ExpressionAttributeValues[valueKey];
-      }
+      updates.push(input);
+      update(input);
       return {};
     }
   };
 }
 
 const storeFor = (client, options = {}) => new DynamoStore({
-  tableName: 'cache', client, commands: { GetCommand, UpdateCommand }, ...options
+  tableName: 'cache', client, commands: { GetCommand, UpdateCommand }, sleep: async () => {}, ...options
 });
 
-/** A client that records each command and answers from `respond`. */
-function recordingClient(respond = () => ({})) {
-  const commands = [];
-  return { commands, send: async (command) => { commands.push(command); return respond(command); } };
-}
+const seconds = (iso) => Date.parse(iso) / 1000;
 
-describe('DynamoDB store', () => {
+describe('provider quota', () => {
+  const QUOTA = 'CONTROL#PROVIDER_QUOTA';
+
   test('a rolling token bucket prevents a fixed-minute boundary burst', async () => {
-    const client = quotaClient();
-    const store = storeFor(client);
+    const table = fakeTable();
+    const store = storeFor(table);
     const limits = { minute: 48, burst: 2, day: 2, month: 3 };
-    const first = Date.parse('2026-08-29T23:59:59Z') / 1000;
-    expect(await store.reserveQuota({ limits, nowEpochSeconds: first }))
-      .toMatchObject({ allowed: true });
-    expect(await store.reserveQuota({ limits, nowEpochSeconds: first }))
-      .toMatchObject({ allowed: true });
+    const first = seconds('2026-08-29T23:59:59Z');
+    expect(await store.reserveQuota({ limits, nowEpochSeconds: first })).toEqual({ allowed: true });
+    expect(await store.reserveQuota({ limits, nowEpochSeconds: first })).toEqual({ allowed: true });
     expect(await store.reserveQuota({ limits, nowEpochSeconds: first }))
       .toMatchObject({ allowed: false, deniedWindow: 'rate' });
 
     // Crossing 00:00 only refills 0.8 token; it does not open another fixed bucket.
     expect(await store.reserveQuota({ limits, nowEpochSeconds: first + 1 }))
       .toMatchObject({ allowed: false, deniedWindow: 'rate', retryAfterSeconds: 1 });
-    expect(await store.reserveQuota({ limits, nowEpochSeconds: first + 2 }))
-      .toMatchObject({ allowed: true });
-    expect(client.item).toMatchObject({ dayCount: 1, monthCount: 3 });
-    expect(client.item.rateTokens).toBeCloseTo(0.6, 8);
+    expect(await store.reserveQuota({ limits, nowEpochSeconds: first + 2 })).toEqual({ allowed: true });
+    expect(table.item(QUOTA)).toMatchObject({ dayCount: 1, monthCount: 3 });
+    expect(table.item(QUOTA).rateTokens).toBeCloseTo(0.6, 8);
 
-    const nextMonth = Date.parse('2026-09-01T00:00:01Z') / 1000;
-    expect(await store.reserveQuota({ limits, nowEpochSeconds: nextMonth }))
-      .toMatchObject({ allowed: true });
-    expect(client.item).toMatchObject({ dayCount: 1, monthCount: 1, rateTokens: 1 });
+    // A long idle spell refills to the burst size and no further.
+    const nextMonth = seconds('2026-09-01T00:00:01Z');
+    expect(await store.reserveQuota({ limits, nowEpochSeconds: nextMonth })).toEqual({ allowed: true });
+    expect(table.item(QUOTA)).toMatchObject({ dayCount: 1, monthCount: 1, rateTokens: 1 });
   });
 
-  test('disabled quota windows are omitted', async () => {
-    const client = quotaClient();
-    const store = storeFor(client);
-    await store.reserveQuota({ limits: { minute: 2, burst: 1, day: 0, month: 0 }, nowEpochSeconds: 1000 });
-    expect(client.item).toHaveProperty('rateTokens', 0);
-    expect(client.item).not.toHaveProperty('dayCount');
-    expect(client.item).not.toHaveProperty('monthCount');
+  test('a rate refusal says how long the next token takes', async () => {
+    const store = storeFor(fakeTable());
+    const limits = { minute: 6, burst: 1, day: 0, month: 0 };
+    await store.reserveQuota({ limits, nowEpochSeconds: 1000 });
+    expect(await store.reserveQuota({ limits, nowEpochSeconds: 1000 }))
+      .toEqual({ allowed: false, deniedWindow: 'rate', retryAfterSeconds: 10 });
+    expect(await store.reserveQuota({ limits, nowEpochSeconds: 1005 }))
+      .toEqual({ allowed: false, deniedWindow: 'rate', retryAfterSeconds: 5 });
+    expect(await store.reserveQuota({ limits, nowEpochSeconds: 1010 })).toEqual({ allowed: true });
+
+    // 7.5 s to the next token is rounded up, or the retry would come too early.
+    const uneven = storeFor(fakeTable());
+    await uneven.reserveQuota({ limits: { ...limits, minute: 8 }, nowEpochSeconds: 1000 });
+    expect(await uneven.reserveQuota({ limits: { ...limits, minute: 8 }, nowEpochSeconds: 1000 }))
+      .toMatchObject({ allowed: false, retryAfterSeconds: 8 });
   });
 
-  test('preserves atomic UTC day and month hard caps alongside the token bucket', async () => {
-    const client = quotaClient();
-    const store = storeFor(client);
+  test.each(['minute', 'day', 'month'])('a %s limit of zero turns only that window off', async (off) => {
+    const table = fakeTable();
+    const store = storeFor(table);
+    const limits = { minute: 60, burst: 2, day: 2, month: 2, [off]: 0 };
+    const reserve = () => store.reserveQuota({ limits, nowEpochSeconds: 1000 });
+    expect(await reserve()).toEqual({ allowed: true });
+    expect(await reserve()).toEqual({ allowed: true });
+    expect(await reserve()).toMatchObject({ allowed: false, deniedWindow: off === 'minute' ? 'day' : 'rate' });
+    expect(table.item(QUOTA)).not.toHaveProperty(off === 'minute' ? 'rateTokens' : `${off}Count`);
+  });
+
+  test('with every window disabled a reservation is allowed without a write', async () => {
+    const table = fakeTable();
+    expect(await storeFor(table).reserveQuota({
+      limits: { minute: 0, burst: 1, day: 0, month: 0 }, nowEpochSeconds: 1000
+    })).toEqual({ allowed: true });
+    expect(table.updates).toEqual([]);
+  });
+
+  test('enforces UTC day and month caps, and a refusal spends nothing', async () => {
+    const store = storeFor(fakeTable());
     const limits = { minute: 0, burst: 1, day: 1, month: 2 };
-    const dayOne = Date.parse('2026-08-01T12:00:00Z') / 1000;
-    expect(await store.reserveQuota({ limits, nowEpochSeconds: dayOne })).toMatchObject({ allowed: true });
-    expect(await store.reserveQuota({ limits, nowEpochSeconds: dayOne + 1 }))
-      .toMatchObject({ allowed: false, deniedWindow: 'day' });
-    const dayTwo = Date.parse('2026-08-02T12:00:00Z') / 1000;
-    expect(await store.reserveQuota({ limits, nowEpochSeconds: dayTwo })).toMatchObject({ allowed: true });
-    const dayThree = Date.parse('2026-08-03T12:00:00Z') / 1000;
-    expect(await store.reserveQuota({ limits, nowEpochSeconds: dayThree }))
-      .toMatchObject({ allowed: false, deniedWindow: 'month' });
+    const reserveAt = (iso) => store.reserveQuota({ limits, nowEpochSeconds: seconds(iso) });
+    expect(await reserveAt('2026-08-01T12:00:00Z')).toEqual({ allowed: true });
+    expect(await reserveAt('2026-08-01T23:59:59Z')).toEqual({ allowed: false, deniedWindow: 'day' });
+    expect(await reserveAt('2026-08-02T00:00:00Z')).toEqual({ allowed: true });
+    expect(await reserveAt('2026-08-31T23:59:59Z')).toEqual({ allowed: false, deniedWindow: 'month' });
+    expect(await reserveAt('2026-09-01T00:00:00Z')).toEqual({ allowed: true });
+  });
+
+  test('concurrent reservations cannot overshoot a cap', async () => {
+    const table = fakeTable();
+    const store = storeFor(table);
+    const limits = { minute: 0, burst: 1, day: 3, month: 100 };
+    const results = await Promise.all(Array.from({ length: 5 }, () => (
+      store.reserveQuota({ limits, nowEpochSeconds: 1000 })
+    )));
+    expect(results.filter((result) => result.allowed)).toHaveLength(3);
+    expect(table.item(QUOTA)).toMatchObject({ dayCount: 3, monthCount: 3 });
   });
 
   test('a reservation stamped before UTC midnight cannot roll the stored day back', async () => {
-    const client = quotaClient();
-    const store = storeFor(client);
+    const table = fakeTable();
+    const store = storeFor(table);
     const limits = { minute: 0, burst: 1, day: 3, month: 100 };
-    const afterMidnight = Date.parse('2026-09-01T00:00:01Z') / 1000;
+    const afterMidnight = seconds('2026-09-01T00:00:01Z');
     await store.reserveQuota({ limits, nowEpochSeconds: afterMidnight });
     await store.reserveQuota({ limits, nowEpochSeconds: afterMidnight });
 
-    // A slower request (or a Lambda with a lagging clock) stamped one second earlier.
-    expect(await store.reserveQuota({ limits, nowEpochSeconds: afterMidnight - 2 }))
-      .toMatchObject({ allowed: true });
-    expect(client.item).toMatchObject({ dayBucket: '2026-09-01', dayCount: 3, monthBucket: '2026-09', monthCount: 3 });
+    // A slower request (or a Lambda with a lagging clock) stamped 23:59:59 the day before.
+    expect(await store.reserveQuota({ limits, nowEpochSeconds: afterMidnight - 2 })).toEqual({ allowed: true });
+    expect(table.item(QUOTA))
+      .toMatchObject({ dayBucket: '2026-09-01', dayCount: 3, monthBucket: '2026-09', monthCount: 3 });
     expect(await store.reserveQuota({ limits, nowEpochSeconds: afterMidnight + 1 }))
-      .toMatchObject({ allowed: false, deniedWindow: 'day' });
+      .toEqual({ allowed: false, deniedWindow: 'day' });
   });
 
-  test('an earlier-stamped reservation does not move the refill clock backward', async () => {
-    const client = quotaClient();
-    const store = storeFor(client);
+  test('an earlier-stamped reservation does not earn the same second of refill twice', async () => {
+    const store = storeFor(fakeTable());
     const limits = { minute: 60, burst: 2, day: 0, month: 0 };
     await store.reserveQuota({ limits, nowEpochSeconds: 1000 });
     await store.reserveQuota({ limits, nowEpochSeconds: 999 });
-    expect(client.item.rateUpdatedAt).toBe(1000);
-    expect(client.item.rateTokens).toBeCloseTo(0, 8);
+    expect(await store.reserveQuota({ limits, nowEpochSeconds: 1000 }))
+      .toMatchObject({ allowed: false, deniedWindow: 'rate' });
+    expect(await store.reserveQuota({ limits, nowEpochSeconds: 1001 })).toEqual({ allowed: true });
   });
 
-  test('optimistic-lock retries pause with jitter instead of spinning', async () => {
-    const client = quotaClient();
-    const pauses = [];
-    let conflicts = 2;
-    const send = client.send.bind(client);
-    client.send = async (command) => {
-      if (command instanceof UpdateCommand && conflicts > 0) {
-        conflicts -= 1;
-        throw conditional();
+  test('lost optimistic writes are retried after a growing, jittered pause', async () => {
+    const pausesWith = async (jitter) => {
+      const table = fakeTable();
+      let conflicts = 2;
+      const client = {
+        send: (command) => {
+          if (command instanceof GetCommand || conflicts === 0) return table.send(command);
+          conflicts -= 1;
+          return Promise.reject(awsError('ConditionalCheckFailedException'));
+        }
+      };
+      const pauses = [];
+      // The default pause is what production uses, so only the timer underneath it is replaced.
+      const timer = spyOn(globalThis, 'setTimeout').mockImplementation((resume, milliseconds) => {
+        pauses.push(milliseconds);
+        queueMicrotask(resume);
+      });
+      try {
+        const store = storeFor(client, { sleep: undefined, random: () => jitter });
+        expect(await store.reserveQuota({
+          limits: { minute: 48, burst: 6, day: 10, month: 10 }, nowEpochSeconds: 1000
+        })).toEqual({ allowed: true });
+      } finally {
+        timer.mockRestore();
       }
-      return send(command);
+      expect(table.item(QUOTA)).toMatchObject({ dayCount: 1 });
+      return pauses;
     };
-    const store = storeFor(client, {
-      sleep: async (milliseconds) => { pauses.push(milliseconds); },
-      random: () => 0.5
-    });
-    expect(await store.reserveQuota({ limits: { minute: 48, burst: 6, day: 10, month: 10 }, nowEpochSeconds: 1000 }))
-      .toMatchObject({ allowed: true });
-    expect(pauses).toEqual([15, 30]);
+
+    const pauses = await pausesWith(0);
+    expect(pauses).toHaveLength(2);
+    expect(pauses[0]).toBeGreaterThan(0);
+    expect(pauses[1]).toBeGreaterThan(pauses[0]);
+    expect((await pausesWith(0.9))[0]).toBeGreaterThan(pauses[0]);
   });
 
-  test('a provider 429 creates a shared cooldown that blocks later reservations', async () => {
-    const client = quotaClient();
-    const store = storeFor(client);
+  test('gives up with an error, not an approval, when every optimistic retry loses', async () => {
+    let writes = 0;
+    const store = storeFor({
+      send: async (command) => {
+        if (command instanceof GetCommand) return {};
+        writes += 1;
+        throw awsError('ConditionalCheckFailedException');
+      }
+    }, { quotaRetries: 3 });
+    await expect(store.reserveQuota({ limits: { minute: 48, burst: 6, day: 10, month: 10 }, nowEpochSeconds: 1000 }))
+      .rejects.toThrow('quota_contention');
+    expect(writes).toBe(3);
+  });
+
+  test('a provider 429 blocks reservations until the shared cooldown ends', async () => {
+    const store = storeFor(fakeTable());
     const limits = { minute: 48, burst: 12, day: 25000, month: 800000 };
-    await store.reserveQuota({ limits, nowEpochSeconds: 1000 });
     expect(await store.startProviderCooldown({ nowEpochSeconds: 1001, cooldownSeconds: 60 })).toBe(true);
-    // The version bump is what stops a reservation read before the 429 from committing
-    // after it, and the condition is what stops an older 429 shortening a newer cooldown.
-    expect(client.calls.at(-1).input).toEqual({
-      TableName: 'cache',
-      Key: { pk: 'CONTROL#PROVIDER_QUOTA' },
-      UpdateExpression: 'SET #cooldownUntil = :cooldownUntil, #updatedAt = :updatedAt ADD #version :one',
-      ConditionExpression: 'attribute_not_exists(#cooldownUntil) OR #cooldownUntil < :cooldownUntil',
-      ExpressionAttributeNames: { '#cooldownUntil': 'cooldownUntil', '#updatedAt': 'updatedAt', '#version': 'version' },
-      ExpressionAttributeValues: { ':cooldownUntil': 1061, ':updatedAt': 1001, ':one': 1 }
-    });
-    // a second 429 inside the same cooldown does not reopen it
-    expect(await store.startProviderCooldown({ nowEpochSeconds: 1001, cooldownSeconds: 60 })).toBe(false);
-    expect(await store.reserveQuota({ limits, nowEpochSeconds: 1002 })).toMatchObject({
+    expect(await store.reserveQuota({ limits, nowEpochSeconds: 1002 })).toEqual({
       allowed: false,
       deniedWindow: 'cooldown',
       cooldownUntil: 1061,
       retryAfterSeconds: 59
     });
-    // the cooldown ends at its stated second, not one later
     expect((await store.reserveQuota({ limits, nowEpochSeconds: 1060 })).allowed).toBe(false);
-    expect((await store.reserveQuota({ limits, nowEpochSeconds: 1061 })).allowed).toBe(true);
+    expect(await store.reserveQuota({ limits, nowEpochSeconds: 1061 })).toEqual({ allowed: true });
   });
 
-  test('a reservation commits only against the version it read', async () => {
-    const client = quotaClient();
-    const store = storeFor(client);
-    const limits = { minute: 48, burst: 6, day: 10, month: 10 };
-    await store.reserveQuota({ limits, nowEpochSeconds: 1000 });
-    await store.reserveQuota({ limits, nowEpochSeconds: 1001 });
-
-    const [first, second] = client.calls.filter((command) => command instanceof UpdateCommand).map((c) => c.input);
-    expect(first.ConditionExpression).toBe('attribute_not_exists(#version)');
-    expect(first.ExpressionAttributeValues[':nextVersion']).toBe(1);
-    expect(second.ConditionExpression).toBe('#version = :expectedVersion');
-    expect(second.ExpressionAttributeValues).toMatchObject({ ':expectedVersion': 1, ':nextVersion': 2 });
-    expect(second.UpdateExpression).toContain('#dayCount = :dayCount');
-    expect(second.UpdateExpression).toContain('#rateTokens = :rateTokens');
-    // the budget read must be strongly consistent or two containers both see the old count
-    expect(client.calls.filter((command) => command instanceof GetCommand).every((c) => c.input.ConsistentRead)).toBe(true);
+  test('a cooldown can be extended but never shortened by an older 429', async () => {
+    const table = fakeTable();
+    const store = storeFor(table);
+    expect(await store.startProviderCooldown({ nowEpochSeconds: 1001, cooldownSeconds: 60 })).toBe(true);
+    expect(await store.startProviderCooldown({ nowEpochSeconds: 1001, cooldownSeconds: 60 })).toBe(false);
+    expect(await store.startProviderCooldown({ nowEpochSeconds: 990, cooldownSeconds: 60 })).toBe(false);
+    expect(table.item(QUOTA).cooldownUntil).toBe(1061);
+    expect(await store.startProviderCooldown({ nowEpochSeconds: 1010, cooldownSeconds: 60 })).toBe(true);
+    expect(table.item(QUOTA).cooldownUntil).toBe(1070);
   });
 
-  test('gives up with an error, not an approval, when every optimistic retry loses', async () => {
-    const client = {
-      send: async (command) => {
-        if (command instanceof GetCommand) return {};
-        throw conditional();
+  test('a reservation read before a 429 cannot commit after it', async () => {
+    const table = fakeTable();
+    const limits = { minute: 48, burst: 12, day: 25000, month: 800000 };
+    await storeFor(table).reserveQuota({ limits, nowEpochSeconds: 1000 });
+
+    let cooldownOpened = false;
+    const store = storeFor({
+      async send(command) {
+        if (command instanceof UpdateCommand && !cooldownOpened) {
+          cooldownOpened = await storeFor(table).startProviderCooldown({ nowEpochSeconds: 1001, cooldownSeconds: 60 });
+        }
+        return table.send(command);
       }
-    };
-    const store = storeFor(client, { quotaRetries: 3, sleep: async () => {} });
-    await expect(store.reserveQuota({ limits: { minute: 48, burst: 6, day: 10, month: 10 }, nowEpochSeconds: 1000 }))
-      .rejects.toThrow('quota_contention');
-  });
-
-  test('with every window disabled a reservation is allowed without a write', async () => {
-    const client = recordingClient();
-    const store = storeFor(client);
-    expect(await store.reserveQuota({ limits: { minute: 0, burst: 1, day: 0, month: 0 }, nowEpochSeconds: 1000 }))
-      .toEqual({ allowed: true });
-    expect(client.commands.some((command) => command instanceof UpdateCommand)).toBe(false);
-  });
-
-  test('reads a cache item by key, consistently only when asked', async () => {
-    const client = recordingClient(() => ({ Item: { pk: 'WX#1#2', payload: 1 } }));
-    const store = storeFor(client);
-    expect(await store.getCache('WX#1#2')).toEqual({ pk: 'WX#1#2', payload: 1 });
-    await store.getCache('WX#1#2', true);
-    expect(client.commands.map((command) => command.input)).toEqual([
-      { TableName: 'cache', Key: { pk: 'WX#1#2' }, ConsistentRead: false },
-      { TableName: 'cache', Key: { pk: 'WX#1#2' }, ConsistentRead: true }
-    ]);
-    expect(await storeFor(recordingClient()).getCache('missing')).toBeNull();
-  });
-
-  test('a lease is taken only when the key is unleased, expired or ours, and not already fresh', async () => {
-    const client = recordingClient();
-    const store = storeFor(client);
-    expect(await store.tryAcquireLease({
-      key: 'WX#1#2', owner: 'a', nowEpochSeconds: 100, leaseSeconds: 5, retainUntilEpochSeconds: 9000
-    })).toBe(true);
-    await store.tryAcquireLease({ key: 'WX#1#2', owner: 'a', nowEpochSeconds: 100, leaseSeconds: 5 });
-
-    expect(client.commands[0].input).toEqual({
-      TableName: 'cache',
-      Key: { pk: 'WX#1#2' },
-      UpdateExpression: 'SET #leaseOwner = :owner, #leaseUntil = :until, #expiresAt = :leaseExpiry',
-      ConditionExpression: '(attribute_not_exists(#leaseUntil) OR #leaseUntil < :now OR #leaseOwner = :owner) AND (attribute_not_exists(#freshUntil) OR #freshUntil <= :now)',
-      ExpressionAttributeNames: {
-        '#leaseOwner': 'leaseOwner', '#leaseUntil': 'leaseUntil', '#expiresAt': 'expiresAt', '#freshUntil': 'freshUntil'
-      },
-      // the stale item keeps its own expiry while it is being refreshed
-      ExpressionAttributeValues: { ':owner': 'a', ':until': 105, ':now': 100, ':leaseExpiry': 9000 }
     });
-    // a cold key expires a minute after the lease would
-    expect(client.commands[1].input.ExpressionAttributeValues[':leaseExpiry']).toBe(165);
+    expect(await store.reserveQuota({ limits, nowEpochSeconds: 1001 }))
+      .toMatchObject({ allowed: false, deniedWindow: 'cooldown' });
+    expect(table.item(QUOTA).dayCount).toBe(1);
+  });
+});
+
+describe('cache items and refresh leases', () => {
+  const key = 'WX#1#2';
+  const lease = (store, owner, nowEpochSeconds, extra = {}) => (
+    store.tryAcquireLease({ key, owner, nowEpochSeconds, leaseSeconds: 5, ...extra })
+  );
+  const refreshed = { payload: { temp: 70 }, negative: false, freshUntil: 200, staleUntil: 300 };
+
+  test('a written item reads back in the shape the service expects, without its lease', async () => {
+    const store = storeFor(fakeTable());
+    expect(await store.getCache(key, true)).toBeNull();
+    await lease(store, 'a', 100);
+    expect(await store.putCache({ key, owner: 'a', ...refreshed })).toBe(true);
+    const item = await store.getCache(key, true);
+    expect(item).toEqual({ pk: key, ...refreshed, expiresAt: expect.any(Number) });
+    // DynamoDB deletes the item at expiresAt (epoch seconds): after the stale window, but not never.
+    expect(item.expiresAt).toBeGreaterThan(refreshed.staleUntil);
+    expect(item.expiresAt).toBeLessThan(refreshed.staleUntil + 86400);
   });
 
-  test('releasing a lease only clears it for its owner, and other failures surface', async () => {
-    const client = recordingClient();
-    await storeFor(client).releaseLease({ key: 'WX#1#2', owner: 'a' });
-    expect(client.commands[0].input).toEqual({
-      TableName: 'cache',
-      Key: { pk: 'WX#1#2' },
-      UpdateExpression: 'REMOVE #leaseOwner, #leaseUntil',
-      ConditionExpression: '#leaseOwner = :owner',
-      ExpressionAttributeNames: { '#leaseOwner': 'leaseOwner', '#leaseUntil': 'leaseUntil' },
-      ExpressionAttributeValues: { ':owner': 'a' }
-    });
+  test('a cache read is strongly consistent only when asked, because that costs double', async () => {
+    const inputs = [];
+    const store = storeFor({ send: async ({ input }) => { inputs.push(input); return {}; } });
+    await store.getCache(key);
+    await store.getCache(key, true);
+    expect(inputs.map((input) => input.ConsistentRead)).toEqual([false, true]);
+  });
 
-    // someone else holds it now: nothing to do
-    await expect(storeFor({ send: async () => { throw conditional(); } }).releaseLease({ key: 'k', owner: 'a' }))
-      .resolves.toBeUndefined();
-    const throttled = Object.assign(new Error('throttled'), { name: 'ProvisionedThroughputExceededException' });
-    for (const call of [
-      (store) => store.releaseLease({ key: 'k', owner: 'a' }),
-      (store) => store.tryAcquireLease({ key: 'k', owner: 'a', nowEpochSeconds: 1, leaseSeconds: 5 }),
-      (store) => store.putCache({ key: 'k', owner: 'a', payload: {}, negative: false, freshUntil: 2, staleUntil: 3 }),
-      (store) => store.startProviderCooldown({ nowEpochSeconds: 1, cooldownSeconds: 60 }),
-      (store) => store.reserveClientUpstream({ fingerprint: 'f', limit: 1, windowSeconds: 300, nowEpochSeconds: 1 })
-    ]) {
-      await expect(call(storeFor({ send: async () => { throw throttled; } }))).rejects.toThrow('throttled');
+  test('a lease excludes other owners until it has expired, and its owner may renew it', async () => {
+    const store = storeFor(fakeTable());
+    expect(await lease(store, 'a', 100)).toBe(true);
+    expect(await lease(store, 'b', 101)).toBe(false);
+    expect(await lease(store, 'a', 102)).toBe(true);
+    expect(await lease(store, 'b', 107)).toBe(false);
+    expect(await lease(store, 'b', 108)).toBe(true);
+  });
+
+  test('only one of several simultaneous requests gets the lease', async () => {
+    const store = storeFor(fakeTable());
+    const taken = await Promise.all(['a', 'b', 'c'].map((owner) => lease(store, owner, 100)));
+    expect(taken.filter(Boolean)).toHaveLength(1);
+  });
+
+  // The service polls these two fields to tell a running refresh from an abandoned one.
+  test('a leased item shows who is refreshing it and until when', async () => {
+    const store = storeFor(fakeTable());
+    await lease(store, 'a', 100);
+    expect(await store.getCache(key, true)).toMatchObject({ leaseOwner: 'a', leaseUntil: 105 });
+  });
+
+  test('an item can be leased again only once it is no longer fresh', async () => {
+    const store = storeFor(fakeTable());
+    await lease(store, 'a', 100);
+    await store.putCache({ key, owner: 'a', ...refreshed });
+    expect(await lease(store, 'b', 199)).toBe(false);
+    expect(await lease(store, 'b', 200)).toBe(true);
+    // The stale payload stays available while the refresh runs.
+    expect(await store.getCache(key, true)).toMatchObject(refreshed);
+  });
+
+  test('leasing keeps a stale item for its own lifetime and a new key past the lease', async () => {
+    const table = fakeTable();
+    const store = storeFor(table);
+    await lease(store, 'a', 100, { retainUntilEpochSeconds: 9000 });
+    expect(table.item(key).expiresAt).toBe(9000);
+    // An item about to expire must still outlive the lease placed on it.
+    for (const extra of [{}, { retainUntilEpochSeconds: 101 }]) {
+      await lease(store, 'a', 100, extra);
+      expect(table.item(key).expiresAt).toBeGreaterThan(105);
+      expect(table.item(key).expiresAt).toBeLessThan(9000);
     }
   });
 
-  test('lease contention returns false without surfacing an exception', async () => {
-    const client = { send: async () => { throw conditional(); } };
-    const store = storeFor(client);
-    expect(await store.tryAcquireLease({ key: 'WX#1#2', owner: 'a', nowEpochSeconds: 10, leaseSeconds: 5 })).toBe(false);
+  test('a slow refresh that lost its lease cannot overwrite the new holder', async () => {
+    const table = fakeTable();
+    const store = storeFor(table);
+    await lease(store, 'slow', 100);
+    await lease(store, 'next', 106);
+    const before = structuredClone(table.item(key));
+    expect(await store.putCache({ key, owner: 'slow', ...refreshed })).toBe(false);
+    expect(table.item(key)).toEqual(before);
   });
 
-  test('a cache write is conditional on retaining the refresh lease', async () => {
-    const calls = [];
-    const client = { send: async (command) => { calls.push(command.input); throw conditional(); } };
-    const store = storeFor(client);
-    const written = await store.putCache({
-      key: 'WX#1#2', owner: 'slow-owner', payload: {}, negative: false, freshUntil: 20, staleUntil: 30
-    });
-    expect(written).toBe(false);
-    expect(calls[0]).toMatchObject({
-      Key: { pk: 'WX#1#2' },
-      ConditionExpression: '#leaseOwner = :owner',
-      // the write also drops the lease, and the item outlives its stale window by an hour
-      UpdateExpression: 'SET #payload = :payload, #negative = :negative, #freshUntil = :freshUntil, #staleUntil = :staleUntil, #expiresAt = :expiresAt REMOVE #leaseOwner, #leaseUntil',
-      ExpressionAttributeValues: {
-        ':owner': 'slow-owner', ':payload': {}, ':negative': false, ':freshUntil': 20, ':staleUntil': 30, ':expiresAt': 3630
-      }
-    });
+  test('releasing a lease frees the key, but only for its owner', async () => {
+    const store = storeFor(fakeTable());
+    await lease(store, 'a', 100);
+    await store.releaseLease({ key, owner: 'b' });
+    expect(await lease(store, 'b', 101)).toBe(false);
+    await store.releaseLease({ key, owner: 'a' });
+    expect(await lease(store, 'b', 101)).toBe(true);
   });
+});
 
-  test('client upstream buckets count atomically, expire, and are keyed by window and fingerprint', async () => {
-    const calls = [];
-    let count = 0;
-    const client = {
-      async send(command) {
-        calls.push(command.input);
-        if (count >= 2) throw conditional();
-        count += 1;
-        return {};
-      }
-    };
-    const store = storeFor(client);
-    const input = {
-      fingerprint: 'opaque-fingerprint',
-      limit: 2,
-      windowSeconds: 300,
-      nowEpochSeconds: 1001
-    };
+describe('per-client upstream limit', () => {
+  const input = { fingerprint: 'opaque-fingerprint', limit: 2, windowSeconds: 300, nowEpochSeconds: 1001 };
+
+  test('refuses a client over its limit until the window ends', async () => {
+    const table = fakeTable();
+    const store = storeFor(table);
     expect(await store.reserveClientUpstream(input)).toEqual({ allowed: true, retryAfterSeconds: 0 });
     expect(await store.reserveClientUpstream(input)).toEqual({ allowed: true, retryAfterSeconds: 0 });
+    // The window is 900-1200.
     expect(await store.reserveClientUpstream(input)).toEqual({ allowed: false, retryAfterSeconds: 199 });
-    // increment and limit check are one conditional write, so concurrent misses cannot overshoot
-    expect(calls[0]).toEqual({
-      TableName: 'cache',
-      Key: { pk: 'CONTROL#CLIENT_UPSTREAM#300#900#opaque-fingerprint' },
-      UpdateExpression: 'SET #expiresAt = :expiresAt, #windowStart = :windowStart ADD #count :one',
-      ConditionExpression: 'attribute_not_exists(#count) OR #count < :limit',
-      ExpressionAttributeNames: { '#count': 'count', '#expiresAt': 'expiresAt', '#windowStart': 'windowStart' },
-      ExpressionAttributeValues: { ':one': 1, ':limit': 2, ':windowStart': 900, ':expiresAt': 4800 }
-    });
+    expect(await store.reserveClientUpstream({ ...input, nowEpochSeconds: 1199 }))
+      .toEqual({ allowed: false, retryAfterSeconds: 1 });
+    expect((await store.reserveClientUpstream({ ...input, nowEpochSeconds: 1200 })).allowed).toBe(true);
+  });
+
+  test('simultaneous requests cannot overshoot the limit', async () => {
+    const store = storeFor(fakeTable());
+    const results = await Promise.all(Array.from({ length: 5 }, () => store.reserveClientUpstream(input)));
+    expect(results.filter((result) => result.allowed)).toHaveLength(2);
+  });
+
+  // PRIVACY.md promises these digests become deletable about an hour after their window closes.
+  test('a counter outlives its window, then expires soon after', async () => {
+    const table = fakeTable();
+    await storeFor(table).reserveClientUpstream(input);
+    const { expiresAt } = table.item(table.updates[0].Key.pk);
+    expect(expiresAt).toBeGreaterThanOrEqual(1200);
+    expect(expiresAt).toBeLessThan(1200 + 7200);
+  });
+
+  test('one client reaching its limit does not affect another', async () => {
+    const store = storeFor(fakeTable());
+    await store.reserveClientUpstream({ ...input, limit: 1 });
+    expect((await store.reserveClientUpstream({ ...input, limit: 1 })).allowed).toBe(false);
+    expect((await store.reserveClientUpstream({ ...input, limit: 1, fingerprint: 'someone-else' })).allowed).toBe(true);
   });
 
   // The service derives both fingerprints from the window start, so at 00:00-00:05 UTC
   // the short and daily windows hand the store the same fingerprint and start.
   test('short and daily client windows opening at UTC midnight keep separate counters', async () => {
-    const keys = [];
-    const client = { async send(command) { keys.push(command.input.Key.pk); return {}; } };
-    const store = storeFor(client);
-    const oneMinutePastMidnight = Date.UTC(2026, 9, 19, 0, 1) / 1000;
-
-    for (const windowSeconds of [300, 86400]) {
-      await store.reserveClientUpstream({
-        fingerprint: 'same-fingerprint',
-        limit: 60,
-        windowSeconds,
-        nowEpochSeconds: oneMinutePastMidnight
-      });
-    }
-
-    expect(new Set(keys).size).toBe(2);
+    const store = storeFor(fakeTable());
+    const opening = { ...input, limit: 1, nowEpochSeconds: seconds('2026-10-19T00:01:00Z') };
+    expect((await store.reserveClientUpstream({ ...opening, windowSeconds: 300 })).allowed).toBe(true);
+    expect((await store.reserveClientUpstream({ ...opening, windowSeconds: 86400 })).allowed).toBe(true);
   });
+});
+
+// A failed condition is an answer; any other failure must not be mistaken for one.
+test.each([
+  ['getCache', { key: 'k' }],
+  ['tryAcquireLease', { key: 'k', owner: 'a', nowEpochSeconds: 1, leaseSeconds: 5 }],
+  ['putCache', { key: 'k', owner: 'a', payload: {}, negative: false, freshUntil: 2, staleUntil: 3 }],
+  ['releaseLease', { key: 'k', owner: 'a' }],
+  ['reserveClientUpstream', { fingerprint: 'f', limit: 1, windowSeconds: 300, nowEpochSeconds: 1 }],
+  ['reserveQuota', { limits: { minute: 48, burst: 6, day: 10, month: 10 }, nowEpochSeconds: 1 }],
+  ['startProviderCooldown', { nowEpochSeconds: 1, cooldownSeconds: 60 }]
+])('%s surfaces a table failure', async (method, argument) => {
+  const store = storeFor({ send: async () => { throw awsError('ProvisionedThroughputExceededException'); } });
+  await expect(store[method](argument)).rejects.toThrow('ProvisionedThroughputExceededException');
 });

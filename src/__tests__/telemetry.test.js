@@ -2,10 +2,8 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { createSpy, installDom, installStorageMock, teardownDom } from './testUtils.js';
 import { Moderok } from '../vendor/moderok.js';
 import {
-  DAILY_ACTIVITY_SAMPLE,
   MAX_OUTBOX,
   MAX_PARTIAL_FLUSHES,
-  NEW_TAB_SAMPLE,
   PARTIAL_FLUSH_INTERVAL_MS,
   flushDailyActivity,
   hashBucket,
@@ -13,6 +11,9 @@ import {
   recordError,
   recordGeocodeCall,
   recordLocationRetry,
+  recordGoogleAppsOpened,
+  recordHistorySuggestions,
+  recordKessillionShown,
   recordTabOpen,
   recordTabOutcome,
   recordWeatherCall,
@@ -21,7 +22,19 @@ import {
   trackBeforeLeaving,
   wakeWorker
 } from '../telemetry.js';
-import { STORAGE_KEYS, writeTelemetryState } from '../storage.js';
+import {
+  STORAGE_KEYS,
+  closeKessillionButton,
+  setManualLocation,
+  setPreferredLanguage,
+  setPreferredUnit,
+  setShowExtrasInHyperspace,
+  setShowGoogleApps,
+  setShowHyperspace,
+  setShowSearchBar,
+  setShowShortcuts,
+  writeTelemetryState
+} from '../storage.js';
 
 // Buckets are 0..9999. Asserted below so a hash change fails here instead of silently
 // reshuffling live cohorts.
@@ -30,11 +43,12 @@ const ID_IN_ROLLUP_ONLY = 'user-2'; //    bucket 1357 -> daily_activity only
 const ID_IN_NO_COHORT = 'user-0'; //      bucket 6119 -> neither
 
 const realDateNow = Date.now;
+const realRandomUUID = crypto.randomUUID;
 let tracked = [];
 let realTrack;
 let realFlush;
 let realChrome;
-/** How the background worker answers a rollup; tests swap it for one that never does. */
+/** How the background worker answers a rollup, given its key; tests swap it for one that never does. */
 let answerRollup;
 let clock = 0;
 
@@ -64,6 +78,23 @@ function advance(ms) {
 
 function seedUser(id) {
   writeTelemetryState({ id });
+}
+
+/** Hands out these ids in turn to installs that have none yet. */
+function issueIds(...ids) {
+  crypto.randomUUID = () => ids.shift();
+}
+
+/** A tab switch, or the first thing a closing page fires. */
+function setVisibility(window, state) {
+  Object.defineProperty(window.document, 'visibilityState', { configurable: true, get: () => state });
+  window.document.dispatchEvent(new Event('visibilitychange'));
+}
+
+function times(count, action) {
+  for (let i = 0; i < count; i += 1) {
+    action();
+  }
 }
 
 function eventsNamed(name) {
@@ -98,7 +129,7 @@ beforeEach(() => {
           return Promise.resolve();
         }
         tracked.push({ name, properties, key });
-        return answerRollup();
+        return answerRollup(key);
       }
     }
   };
@@ -115,36 +146,24 @@ afterEach(() => {
     delete globalThis.chrome;
   }
   Date.now = realDateNow;
+  crypto.randomUUID = realRandomUUID;
   teardownDom();
   delete globalThis.localStorage;
 });
 
-describe('hashBucket', () => {
-  test('is deterministic and stable for the ids the cohort tests rely on', () => {
+describe('sampling', () => {
+  test('a user stays in the cohort their id was hashed into', () => {
     expect(hashBucket(ID_IN_BOTH_COHORTS)).toBe(5);
     expect(hashBucket(ID_IN_ROLLUP_ONLY)).toBe(1357);
     expect(hashBucket(ID_IN_NO_COHORT)).toBe(6119);
   });
 
-  // These four numbers set the monthly event volume; a change should be deliberate.
-  test('sample rates and flush limits are the documented ones', () => {
-    expect({ DAILY_ACTIVITY_SAMPLE, NEW_TAB_SAMPLE, PARTIAL_FLUSH_INTERVAL_MS, MAX_PARTIAL_FLUSHES }).toEqual({
-      DAILY_ACTIVITY_SAMPLE: 0.25,
-      NEW_TAB_SAMPLE: 0.01,
-      PARTIAL_FLUSH_INTERVAL_MS: 15 * 60 * 1000,
-      MAX_PARTIAL_FLUSHES: 4
-    });
-  });
-
-  test('spreads ids roughly evenly so the sample is not biased', () => {
-    const sampled = Array.from({ length: 20000 }, (_, i) => hashBucket(`u${i}`) < DAILY_ACTIVITY_SAMPLE * 10000);
-    const rate = sampled.filter(Boolean).length / sampled.length;
-    expect(Math.abs(rate - DAILY_ACTIVITY_SAMPLE)).toBeLessThan(0.02);
-  });
-
-  test('every user who sends raw new_tab events also sends the rollup they are checked against', () => {
-    let rawSenders = 0;
-    for (let i = 0; i < 3000; i += 1) {
+  // Literal shares, as they set the monthly event volume.
+  test('a quarter of users send rollups and one in a hundred raw events, always from among them', () => {
+    const users = 3000;
+    const rollupSenders = new Set();
+    const rawSenders = new Set();
+    for (let i = 0; i < users; i += 1) {
       installStorageMock();
       resetTelemetryForTests();
       tracked = [];
@@ -152,18 +171,30 @@ describe('hashBucket', () => {
       seedUser(`u${i}`);
       recordTabOpen();
       recordTabOutcome('loaded', { planetId: 'hoth' });
-      const sentRaw = eventsNamed('new_tab').length === 1;
-
       setToday('2026-07-29');
       recordTabOpen();
-      if (sentRaw) {
-        rawSenders += 1;
-        expect([`u${i}`, eventsNamed('daily_activity').length]).toEqual([`u${i}`, 1]);
-      }
+
+      if (eventsNamed('daily_activity').length) rollupSenders.add(i);
+      if (eventsNamed('new_tab').length) rawSenders.add(i);
     }
-    // about 1% of 3000; zero would mean the loop proved nothing
-    expect(rawSenders).toBeGreaterThan(10);
-    expect(rawSenders).toBeLessThan(60);
+
+    expect(Math.abs(rollupSenders.size / users - 0.25)).toBeLessThan(0.03);
+    expect(Math.abs(rawSenders.size / users - 0.01)).toBeLessThan(0.005);
+    expect([...rawSenders].filter((user) => !rollupSenders.has(user))).toEqual([]);
+  });
+
+  test('a new install is given an id once and keeps it', () => {
+    issueIds(ID_IN_ROLLUP_ONLY, 'a second id');
+    recordTabOpen();
+    reopenPage();
+    recordTabOpen();
+
+    setToday('2026-07-29');
+    reopenPage();
+    recordTabOpen();
+
+    expect(rollupKeys()).toEqual([`${ID_IN_ROLLUP_ONLY}:2026-07-28:0`]);
+    expect(eventsNamed('daily_activity')[0].properties.tabs).toBe(2);
   });
 });
 
@@ -179,6 +210,8 @@ describe('daily rollup', () => {
 
     setToday('2026-07-29');
     recordTabOpen();
+    recordWeatherCall();
+    recordTabOpen();
 
     const rollups = eventsNamed('daily_activity');
     expect(rollups).toHaveLength(1);
@@ -188,8 +221,7 @@ describe('daily rollup', () => {
       cacheHits: 1,
       weatherCalls: 1,
       geocodeCalls: 2,
-      errors: 0,
-      sampleRate: DAILY_ACTIVITY_SAMPLE
+      errors: 0
     });
   });
 
@@ -228,26 +260,136 @@ describe('daily rollup', () => {
     expect(eventsNamed('daily_activity')).toHaveLength(0);
   });
 
-  test('carries the settings snapshot and most-seen planet', () => {
+  // The whole payload, so a new field fails here: PRIVACY.md lists what may be sent, and
+  // rules out places, links and search text.
+  test('sends counts and settings but nothing about where the user is or what they open', () => {
     seedUser(ID_IN_ROLLUP_ONLY);
-    localStorage.setItem(STORAGE_KEYS.unit, 'celsius');
-    localStorage.setItem(STORAGE_KEYS.showSearchBar, 'true');
+    recordTabOpen();
+    recordHistorySuggestions(true);
+
+    // changed after the day's first tab, so the next one has to pick them up
+    setPreferredUnit('celsius');
+    setPreferredLanguage('es');
+    setShowSearchBar(true);
+    setShowShortcuts(false);
+    setShowGoogleApps(false);
+    setShowHyperspace(false);
+    setShowExtrasInHyperspace(true);
+    closeKessillionButton();
+    setManualLocation({ name: 'Paris', region: 'Ile-de-France', country: 'FR', lat: 48.85, lon: 2.35 });
     localStorage.setItem(STORAGE_KEYS.visitedPlanets, JSON.stringify(['hoth', 'tatooine']));
+    localStorage.setItem(STORAGE_KEYS.pinnedLinks, JSON.stringify([
+      { title: 'Secret', url: 'https://secret.example/' },
+      { title: '', url: 'https://other.example/' }
+    ]));
 
     recordTabOpen();
-    recordTabOutcome('loaded', { planetId: 'hoth' });
-    recordTabOutcome('loaded', { planetId: 'tatooine' });
-    recordTabOutcome('loaded', { planetId: 'tatooine' });
+    // most seen neither first nor last
+    ['naboo', 'naboo', 'tatooine', 'tatooine', 'tatooine', 'hoth'].forEach((planetId) => {
+      recordTabOutcome('loaded', { planetId });
+    });
+    flushDailyActivity();
 
-    setToday('2026-07-29');
+    expect(tracked).toEqual([{
+      name: 'daily_activity',
+      key: `${ID_IN_ROLLUP_ONLY}:2026-07-28:0`,
+      properties: {
+        date: '2026-07-28',
+        sampleRate: 0.25,
+        partial: true,
+        sequence: 0,
+        tabs: 2,
+        cacheHits: 0,
+        weatherCalls: 0,
+        geocodeCalls: 0,
+        errors: 0,
+        offlineFallbacks: 0,
+        locationRetries: 0,
+        kessillionShown: 0,
+        googleAppsOpened: 0,
+        topPlanet: 'tatooine',
+        planetsSeen: 2,
+        unit: 'celsius',
+        language: 'es',
+        searchBar: true,
+        shortcuts: false,
+        pinnedLinks: 2,
+        googleApps: false,
+        hyperspace: false,
+        extrasInHyperspace: true,
+        manualLocation: true,
+        kessillionClosed: true,
+        historySuggestions: true
+      }
+    }]);
+  });
+
+  test('describes a user who has changed nothing', () => {
+    seedUser(ID_IN_ROLLUP_ONLY);
     recordTabOpen();
+    recordTabOutcome('cache_hit');
+    // the browser answers after the tab was counted
+    recordHistorySuggestions(false);
+    flushDailyActivity();
 
     expect(eventsNamed('daily_activity')[0].properties).toMatchObject({
-      unit: 'celsius',
-      searchBar: true,
+      topPlanet: '',
+      planetsSeen: 0,
+      unit: 'fahrenheit',
+      searchBar: false,
       shortcuts: false,
-      topPlanet: 'tatooine',
-      planetsSeen: 2
+      pinnedLinks: 0,
+      googleApps: true,
+      hyperspace: true,
+      extrasInHyperspace: false,
+      manualLocation: false,
+      kessillionClosed: false,
+      historySuggestions: false
+    });
+  });
+
+  // Records as those versions wrote them: 2.5 had no outbox or location retries, and
+  // neither counted the Kessillion button or the Google apps panel.
+  test.each([
+    ['2.5', { flushAttempts: 1 }],
+    ['2.6', {
+      locationRetries: 0,
+      pageErrorReported: false,
+      outbox: [{ date: '2026-07-28', sampleRate: 0.25, partial: true, sequence: 0, tabs: 4 }]
+    }]
+  ])('a day begun by %s still adds up after the update', (_version, extra) => {
+    localStorage.setItem(STORAGE_KEYS.telemetry, JSON.stringify({
+      id: ID_IN_ROLLUP_ONLY,
+      date: '2026-07-28',
+      tabs: 3,
+      cacheHits: 2,
+      weatherCalls: 1,
+      geocodeCalls: 0,
+      errors: 0,
+      offlineFallbacks: 0,
+      planets: { hoth: 3 },
+      errorsSeen: [],
+      settings: { unit: 'celsius' },
+      flushedAt: clock - PARTIAL_FLUSH_INTERVAL_MS,
+      flushes: 1,
+      ...extra
+    }));
+
+    recordKessillionShown();
+    recordTabOpen();
+    flushDailyActivity();
+
+    const rollups = eventsNamed('daily_activity').map((event) => event.properties);
+    expect(rollups.slice(0, -1)).toEqual(extra.outbox ?? []);
+    expect(rollups.at(-1)).toMatchObject({
+      sequence: 1,
+      tabs: 4,
+      cacheHits: 2,
+      weatherCalls: 1,
+      locationRetries: 0,
+      kessillionShown: 1,
+      googleAppsOpened: 0,
+      topPlanet: 'hoth'
     });
   });
 
@@ -269,30 +411,6 @@ describe('daily rollup', () => {
 });
 
 describe('mid-day flush', () => {
-  test('ships the day so far when a page hides, so an abandoned day is not lost', async () => {
-    seedUser(ID_IN_ROLLUP_ONLY);
-    recordTabOpen();
-    recordWeatherCall();
-    recordGeocodeCall();
-
-    advance(PARTIAL_FLUSH_INTERVAL_MS);
-    flushDailyActivity();
-
-    const rollups = eventsNamed('daily_activity');
-    expect(rollups).toHaveLength(1);
-    expect(rollups[0].properties).toMatchObject({
-      date: '2026-07-28',
-      partial: true,
-      sequence: 0,
-      tabs: 1,
-      weatherCalls: 1,
-      geocodeCalls: 1
-    });
-
-    await settleFlush();
-    expect(storedState()).toMatchObject({ tabs: 0, weatherCalls: 0, geocodeCalls: 0, flushes: 1, outbox: [] });
-  });
-
   test('has moved the counters into the outbox before handing them over', () => {
     seedUser(ID_IN_ROLLUP_ONLY);
     recordTabOpen();
@@ -323,11 +441,12 @@ describe('mid-day flush', () => {
     recordTabOpen();
     advance(PARTIAL_FLUSH_INTERVAL_MS - 1);
     flushDailyActivity();
-    flushDailyActivity();
-    flushDailyActivity();
     await settleFlush();
-
     expect(eventsNamed('daily_activity')).toHaveLength(1);
+
+    advance(1);
+    flushDailyActivity();
+    expect(eventsNamed('daily_activity')).toHaveLength(2);
   });
 
   test('a session that hides a minute in still reports its day', async () => {
@@ -346,49 +465,99 @@ describe('mid-day flush', () => {
     expect(eventsNamed('daily_activity')[0].properties).toMatchObject({
       date: '2026-07-28',
       partial: true,
+      sequence: 0,
       tabs: 1,
       weatherCalls: 1
     });
   });
 
-  test('stops after MAX_PARTIAL_FLUSHES so an all-day session cannot flood the quota', async () => {
+  // a literal five: it bounds what a user can cost, whatever the limits are set to
+  test('browsing all day costs five rollups and loses nothing', async () => {
     seedUser(ID_IN_ROLLUP_ONLY);
-
-    for (let i = 0; i < MAX_PARTIAL_FLUSHES + 3; i += 1) {
+    clock = Date.parse('2026-07-28T00:00:00.000Z');
+    for (let i = 0; i < 24 * 6; i += 1) {
       recordTabOpen();
-      advance(PARTIAL_FLUSH_INTERVAL_MS);
+      advance(60 * 1000);
       flushDailyActivity();
       await settleFlush();
+      advance(9 * 60 * 1000);
     }
+    recordTabOpen();
 
-    expect(eventsNamed('daily_activity')).toHaveLength(MAX_PARTIAL_FLUSHES);
+    const rollups = eventsNamed('daily_activity').map((event) => event.properties);
+    expect(rollups).toHaveLength(5);
+    expect(rollups.map(({ sequence }) => sequence)).toEqual([0, 1, 2, 3, 4]);
+    expect(rollups.reduce((sum, { tabs }) => sum + tabs, 0)).toBe(24 * 6);
   });
 
-  test('emits deltas, so the partials and the closing rollup sum to the day', async () => {
+  test('every counter is a delta, so the partials and the closing rollup sum to the day', async () => {
     seedUser(ID_IN_ROLLUP_ONLY);
-    recordTabOpen();
-    recordWeatherCall();
-
-    advance(PARTIAL_FLUSH_INTERVAL_MS);
+    // a different number of each, so that no counter can stand in for another
+    times(9, recordTabOpen);
+    times(2, () => recordTabOutcome('cache_hit'));
+    recordTabOutcome('loaded');
+    times(3, recordWeatherCall);
+    times(4, recordGeocodeCall);
+    times(5, () => recordError({ errorType: 'auto_fetch', fallback: 'random' }));
+    recordError({ errorType: 'auto_fetch' });
+    times(7, recordLocationRetry);
+    times(8, recordKessillionShown);
+    times(10, recordGoogleAppsOpened);
     flushDailyActivity();
     await settleFlush();
 
     recordTabOpen();
     recordTabOpen();
-    recordGeocodeCall();
-
+    recordGoogleAppsOpened();
     setToday('2026-07-29');
     recordTabOpen();
 
     const rollups = eventsNamed('daily_activity');
-    expect(rollups.map((event) => event.properties.tabs)).toEqual([1, 2]);
+    expect(rollups).toHaveLength(2);
+    expect(rollups[0].properties).toMatchObject({
+      date: '2026-07-28',
+      partial: true,
+      sequence: 0,
+      tabs: 9,
+      cacheHits: 2,
+      weatherCalls: 3,
+      geocodeCalls: 4,
+      errors: 6,
+      offlineFallbacks: 5,
+      locationRetries: 7,
+      kessillionShown: 8,
+      googleAppsOpened: 10
+    });
     expect(rollups[1].properties).toMatchObject({
       date: '2026-07-28',
       partial: false,
       sequence: 1,
+      tabs: 2,
+      cacheHits: 0,
       weatherCalls: 0,
-      geocodeCalls: 1
+      geocodeCalls: 0,
+      errors: 0,
+      offlineFallbacks: 0,
+      locationRetries: 0,
+      kessillionShown: 0,
+      googleAppsOpened: 1
     });
+  });
+
+  test('a mid-day rollup forgets neither the planets nor the failures already reported', () => {
+    seedUser(ID_IN_ROLLUP_ONLY);
+    times(3, () => recordTabOutcome('loaded', { planetId: 'hoth' }));
+    recordError({ errorType: 'auto_fetch' });
+    flushDailyActivity();
+
+    recordTabOutcome('loaded', { planetId: 'naboo' });
+    recordError({ errorType: 'auto_fetch' });
+    setToday('2026-07-29');
+    recordTabOpen();
+
+    // the highest sequence speaks for the whole day
+    expect(eventsNamed('daily_activity').map((event) => event.properties.topPlanet)).toEqual(['hoth', 'hoth']);
+    expect(eventsNamed('weather_failure')).toHaveLength(1);
   });
 
   test('a rollup the page never heard back about is sent again unchanged by a later tab', async () => {
@@ -452,6 +621,24 @@ describe('mid-day flush', () => {
     expect(storedState()).toMatchObject({ date: '2026-07-29', tabs: 1, outbox: [] });
   });
 
+  test('confirming one rollup leaves the others waiting', async () => {
+    seedUser(ID_IN_ROLLUP_ONLY);
+    recordTabOpen();
+    answerRollup = () => Promise.resolve({ ok: false });
+    flushDailyActivity();
+    await settleFlush();
+    recordTabOpen();
+    recordTabOpen();
+    await settleFlush();
+
+    answerRollup = (key) => Promise.resolve({ ok: key.endsWith(':0') });
+    setToday('2026-07-29');
+    recordTabOpen();
+    await settleFlush();
+
+    expect(storedState().outbox).toMatchObject([{ date: '2026-07-28', sequence: 1, tabs: 2 }]);
+  });
+
   test('one page does not send a rollup again while it waits for the answer', () => {
     seedUser(ID_IN_ROLLUP_ONLY);
     recordTabOpen();
@@ -498,16 +685,16 @@ describe('mid-day flush', () => {
     expect(wakes).toEqual(['wake', 'track-event']);
   });
 
-  test('the two hide events of one teardown send a single rollup', async () => {
+  // visibilitychange is the one that fires while the page can still send
+  test('leaving a page flushes on visibilitychange and not again on pagehide', () => {
     const window = installDom();
     seedUser(ID_IN_ROLLUP_ONLY);
     recordTabOpen();
 
-    advance(PARTIAL_FLUSH_INTERVAL_MS);
-    window.dispatchEvent(new Event('pagehide'));
-    window.dispatchEvent(new Event('pagehide'));
-    await settleFlush();
+    setVisibility(window, 'hidden');
+    expect(eventsNamed('daily_activity').map((event) => event.properties.tabs)).toEqual([1]);
 
+    window.dispatchEvent(new Event('pagehide'));
     expect(eventsNamed('daily_activity')).toHaveLength(1);
   });
 
@@ -530,28 +717,16 @@ describe('mid-day flush', () => {
     });
   });
 
-  test('sends nothing for a day with no activity', () => {
+  test('hiding a page with nothing to report does not hold back the next rollup', () => {
     seedUser(ID_IN_ROLLUP_ONLY);
     track('search_performed', { kind: 'query' });
-
-    advance(PARTIAL_FLUSH_INTERVAL_MS);
     flushDailyActivity();
-
     expect(eventsNamed('daily_activity')).toHaveLength(0);
-  });
 
-  // visibilitychange is the hook that fires while the page can still send
-  test('a tab going to the background flushes the day so far', () => {
-    const window = installDom();
-    seedUser(ID_IN_ROLLUP_ONLY);
+    advance(60 * 1000);
     recordTabOpen();
-
-    advance(PARTIAL_FLUSH_INTERVAL_MS);
-    Object.defineProperty(window.document, 'visibilityState', { configurable: true, get: () => 'hidden' });
-    window.document.dispatchEvent(new Event('visibilitychange'));
-
+    flushDailyActivity();
     expect(eventsNamed('daily_activity')).toHaveLength(1);
-    expect(eventsNamed('daily_activity')[0].properties).toMatchObject({ partial: true, tabs: 1 });
   });
 
   test('activity recorded while the worker is still sending survives the confirmation', async () => {
@@ -563,9 +738,9 @@ describe('mid-day flush', () => {
 
     advance(PARTIAL_FLUSH_INTERVAL_MS);
     flushDailyActivity();
-    // two more renders land between the send and the answer
+    // two more renders land between the send and the answer, one here and one on another page
     recordTabOpen();
-    recordTabOpen();
+    writeTelemetryState({ ...storedState(), tabs: storedState().tabs + 1 });
     confirm();
     await settleFlush();
 
@@ -604,13 +779,12 @@ describe('mid-day flush', () => {
     expect(storedState()).toMatchObject({ tabs: 0, flushes: 1, outbox: [{ tabs: 1, sequence: 0 }] });
   });
 
-  test('a visibilitychange that leaves the page visible is not a flush', () => {
+  test('coming back to a page is not a flush', () => {
     const window = installDom();
     seedUser(ID_IN_ROLLUP_ONLY);
     recordTabOpen();
 
-    advance(PARTIAL_FLUSH_INTERVAL_MS);
-    window.document.dispatchEvent(new Event('visibilitychange'));
+    setVisibility(window, 'visible');
 
     expect(eventsNamed('daily_activity')).toHaveLength(0);
   });
@@ -685,6 +859,20 @@ describe('unwritable storage', () => {
 
     expect(eventsNamed('daily_activity')).toHaveLength(1);
   });
+
+  test('once writes work again, counts from other pages are kept', () => {
+    seedUser(ID_IN_ROLLUP_ONLY);
+    const realSetItem = localStorage.setItem;
+    breakWrites();
+    recordTabOpen();
+    localStorage.setItem = realSetItem;
+    recordTabOpen();
+    expect(storedState().tabs).toBe(2);
+
+    writeTelemetryState({ ...storedState(), tabs: 6 });
+    recordTabOpen();
+    expect(storedState().tabs).toBe(7);
+  });
 });
 
 describe('concurrent pages', () => {
@@ -712,40 +900,16 @@ describe('concurrent pages', () => {
     expect(firstNewDayRecord.outbox).toMatchObject([{ date: '2026-07-28', tabs: 1, weatherCalls: 1 }]);
   });
 
-  test('a page that reads after the rollover has landed does not close the day again', () => {
-    seedUser(ID_IN_ROLLUP_ONLY);
-    recordTabOpen();
-    recordWeatherCall();
-
-    setToday('2026-07-29');
-    recordTabOpen();
-
-    expect(storedState()).toMatchObject({ lastEmittedDate: '2026-07-28' });
-
-    recordTabOpen();
-    recordWeatherCall();
-    track('search_performed', { kind: 'query' });
-
-    expect(eventsNamed('daily_activity')).toHaveLength(1);
-  });
-
-  test('a page holding a stale record cannot re-close a day another page already closed', () => {
+  test('a page left open does not close a day that another page has closed', () => {
     seedUser(ID_IN_ROLLUP_ONLY);
     recordTabOpen();
 
     setToday('2026-07-29');
-
-    // Another page rolled the day over while this one was idle.
-    writeTelemetryState({
-      id: ID_IN_ROLLUP_ONLY,
-      date: '2026-07-28',
-      tabs: 7,
-      lastEmittedDate: '2026-07-28'
-    });
-
-    recordTabOpen();
+    writeTelemetryState({ id: ID_IN_ROLLUP_ONLY, date: '2026-07-29', tabs: 3, lastEmittedDate: '2026-07-28' });
+    recordWeatherCall();
 
     expect(eventsNamed('daily_activity')).toHaveLength(0);
+    expect(storedState()).toMatchObject({ date: '2026-07-29', tabs: 3, weatherCalls: 1 });
   });
 });
 
@@ -756,11 +920,11 @@ describe('new_tab sampling', () => {
 
     const events = eventsNamed('new_tab');
     expect(events).toHaveLength(1);
-    expect(events[0].properties).toMatchObject({
+    expect(events[0].properties).toEqual({
       outcome: 'cache_hit',
       planet: 'Hoth',
       timeOfDay: 'night',
-      sampleRate: NEW_TAB_SAMPLE
+      sampleRate: 0.01
     });
   });
 
@@ -780,7 +944,7 @@ describe('recordError', () => {
     recordError({ errorType: 'auto_fetch', fallback: 'random' });
 
     expect(eventsNamed('weather_failure')).toHaveLength(1);
-    expect(eventsNamed('weather_failure')[0].properties).toMatchObject({
+    expect(eventsNamed('weather_failure')[0].properties).toEqual({
       errorType: 'auto_fetch',
       fallback: 'last_known'
     });
@@ -801,7 +965,8 @@ describe('recordError', () => {
 
     expect(eventsNamed('weather_failure').map((event) => event.properties.errorType))
       .toEqual(['auto_fetch', 'geolocation']);
-    expect(eventsNamed('weather_failure')[1].properties).toMatchObject({
+    expect(eventsNamed('weather_failure')[1].properties).toEqual({
+      errorType: 'geolocation',
       errorCode: '1',
       fallback: 'none'
     });
@@ -963,6 +1128,13 @@ describe('trackBeforeLeaving', () => {
     expect(tracked).toEqual([]);
   });
 
+  test('does not send twice when the browser gives no promise to wait on', () => {
+    const sendMessage = installWorker(() => undefined);
+    trackBeforeLeaving('tour_opened', properties);
+    expect(sendMessage.calls).toEqual([[message]]);
+    expect(tracked).toEqual([]);
+  });
+
   test('survives an SDK that fails in the page', async () => {
     delete globalThis.chrome;
     Moderok.flush = () => Promise.reject(new Error('offline'));
@@ -997,21 +1169,31 @@ describe('wakeWorker', () => {
     ['missing', undefined],
     ['broken', { runtime: { sendMessage() { throw new Error('Extension context invalidated.'); } } }],
     ['unreachable', { runtime: { sendMessage: () => Promise.reject(new Error('Receiving end does not exist.')) } }]
-  ])('a runtime that is %s does not trouble the page', async (_label, chrome) => {
-    const realChrome = globalThis.chrome;
-    globalThis.chrome = chrome;
-    try {
-      // called outside expect(), which would swallow the unhandled rejection bun fails on
+  ])('a runtime that is %s neither troubles the page nor stops a later wake', async (_label, runtime) => {
+    globalThis.chrome = runtime;
+    // an unhandled rejection here fails the test in bun
+    wakeWorker();
+    await settleFlush();
+
+    const sendMessage = createSpy(() => Promise.resolve());
+    globalThis.chrome = { runtime: { sendMessage } };
+    advance(60 * 1000);
+    wakeWorker();
+    expect(sendMessage.calls).toEqual([[{ type: 'wake' }]]);
+  });
+
+  test('typing sends one wake, and lingering another before the worker idles out at 30 seconds', () => {
+    const sendMessage = createSpy(() => Promise.resolve());
+    globalThis.chrome = { runtime: { sendMessage } };
+    times(8, () => {
       wakeWorker();
-      await settleFlush();
-    } finally {
-      if (realChrome) {
-        globalThis.chrome = realChrome;
-      } else {
-        delete globalThis.chrome;
-      }
-    }
-    expect(tracked).toEqual([]);
+      advance(200);
+    });
+    expect(sendMessage.calls).toHaveLength(1);
+
+    advance(20 * 1000);
+    wakeWorker();
+    expect(sendMessage.calls).toHaveLength(2);
   });
 });
 
@@ -1090,6 +1272,7 @@ describe('page errors', () => {
   test.each([
     ['a plain object that carries a place name', { name: 'Paris' }, 'Object'],
     ['a string', 'Paris', 'String'],
+    ['a browser exception', new DOMException('Paris', 'QuotaExceededError'), 'QuotaExceededError'],
     ['nothing', undefined, 'unknown'],
     ['an error whose name is free text', Object.assign(new RangeError('x'), { name: 'Paris, France' }), 'RangeError']
   ])('never lets content through as the error name: %s', (_label, reason, errorName) => {
@@ -1123,8 +1306,7 @@ describe('page errors', () => {
     expect(eventsNamed('page_error')).toHaveLength(1);
   });
 
-  test('sends one per user per UTC day, across kinds, pages and repeated installs', () => {
-    installErrorReporting('newtab');
+  test('sends one per user per UTC day, across kinds and pages', () => {
     installErrorReporting('newtab');
     dispatchError();
     dispatchRejection(new Error('again'));
@@ -1150,18 +1332,6 @@ describe('page errors', () => {
     installErrorReporting('newtab');
     dispatchError();
     expect(tracked).toEqual([]);
-  });
-
-  test('listens once per page however often it is installed', () => {
-    const added = [];
-    const realAdd = window.addEventListener.bind(window);
-    window.addEventListener = (type, ...rest) => {
-      added.push(type);
-      realAdd(type, ...rest);
-    };
-    installErrorReporting('newtab');
-    installErrorReporting('newtab');
-    expect(added.sort()).toEqual(['error', 'unhandledrejection']);
   });
 
   test('is not a weather error and does not make a day worth reporting', () => {
@@ -1201,25 +1371,26 @@ describe('page errors', () => {
     expect(() => dispatchError()).not.toThrow();
     expect(attempts).toBe(1);
   });
-
-  test('does nothing without a window', () => {
-    teardownDom();
-    expect(() => installErrorReporting('newtab')).not.toThrow();
-  });
 });
 
 describe('resilience', () => {
-  test('does not throw when storage is unavailable', () => {
+  test('a page without storage still counts its day in memory', () => {
     delete globalThis.localStorage;
+    issueIds(ID_IN_ROLLUP_ONLY, ID_IN_NO_COHORT, ID_IN_NO_COHORT);
 
-    expect(() => {
-      recordTabOpen();
-      recordWeatherCall();
-      recordTabOutcome('loaded', { planetId: 'hoth' });
-      recordError({ errorType: 'auto_fetch', fallback: 'random' });
-      track('search_performed', { kind: 'query' });
-    }).not.toThrow();
+    recordTabOpen();
+    recordWeatherCall();
+    recordTabOutcome('loaded', { planetId: 'hoth' });
+    recordError({ errorType: 'auto_fetch', fallback: 'random' });
+    track('search_performed', { kind: 'query' });
+    flushDailyActivity();
 
-    expect(eventsNamed('search_performed')).toHaveLength(1);
+    expect(tracked.map((event) => event.name)).toEqual(['weather_failure', 'search_performed', 'daily_activity']);
+    expect(eventsNamed('daily_activity')[0].properties).toMatchObject({
+      tabs: 1,
+      weatherCalls: 1,
+      errors: 1,
+      topPlanet: 'hoth'
+    });
   });
 });

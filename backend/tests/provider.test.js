@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, jest, test } from 'bun:test';
 import { ProviderClient } from '../src/provider.js';
 
 const NOW = Date.parse('2026-08-29T16:10:00Z');
@@ -18,7 +18,7 @@ const weatherBody = (overrides = {}) => ({
   main: { temp: 74.25, humidity: 61, pressure: 1000 },
   weather: [{ id: 800, main: 'Clear', description: 'clear sky', icon: '01d' }],
   wind: { speed: 5.5, deg: 180 },
-  sys: { sunrise: 1787990000, sunset: 1788039000, country: 'us' },
+  sys: { sunrise: 1787990000, sunset: 1788039000, state: ' Michigan ', country: 'us' },
   timezone: -14400,
   name: 'Detroit',
   ignored: 'never returned',
@@ -39,16 +39,16 @@ describe('provider adapter', () => {
   test('returns only the app-compatible weather fields in imperial units', async () => {
     const result = await client(async () => Response.json(weatherBody())).weather({ lat: 42.33, lon: -83.05 });
 
-    expect(result).toEqual({
+    expect(result).toStrictEqual({
       weather: {
         weather: [{ main: 'Clear', description: 'clear sky' }],
         main: { temp: 74.25, humidity: 61 },
         wind: { speed: 5.5 },
-        sys: { sunrise: 1787990000, sunset: 1788039000, country: 'US' },
+        sys: { sunrise: 1787990000, sunset: 1788039000, state: 'Michigan', country: 'US' },
         timezone: -14400,
         name: 'Detroit'
       },
-      location: { name: 'Detroit', state: '', country: 'US' },
+      location: { name: 'Detroit', state: 'Michigan', country: 'US' },
       observedAt: new Date(1788020000 * 1000).toISOString()
     });
   });
@@ -84,16 +84,44 @@ describe('provider adapter', () => {
     expect(await observedAt(Math.floor(NOW / 1000) - 600)).toBe(new Date(NOW - 600000).toISOString());
   });
 
-  test('drops out-of-range optional weather fields instead of forwarding them', async () => {
+  test('keeps zero and full-scale readings', async () => {
+    const { weather } = await client(async () => Response.json(weatherBody({
+      main: { temp: 0, humidity: 100 }, wind: { speed: 0 }, timezone: 0
+    }))).weather({ lat: 0, lon: 0 });
+    expect(weather).toMatchObject({ main: { temp: 0, humidity: 100 }, wind: { speed: 0 }, timezone: 0 });
+  });
+
+  // Whatever is returned is cached and served to everyone near that point.
+  test('cuts overlong provider text short', async () => {
+    const long = 'x'.repeat(500);
+    const { weather, location } = await client(async () => Response.json(weatherBody({
+      weather: [{ main: long, description: long }], sys: { state: long, country: long }, name: long
+    })), { maximumBytes: 65536 }).weather({ lat: 1, lon: 2 });
+    const place = await client(async () => Response.json([
+      { name: long, state: long, country: long, lat: 1, lon: 2 }
+    ]), { maximumBytes: 65536 }).reverse({ lat: 1, lon: 2 });
+    const { main, description } = weather.weather[0];
+    const texts = [
+      main, description, weather.name, weather.sys.state, weather.sys.country,
+      location.name, location.state, location.country, place.name, place.state, place.country
+    ];
+    for (const text of texts) {
+      expect(text.length).toBeGreaterThan(0);
+      expect(text.length).toBeLessThan(200);
+    }
+  });
+
+  test('drops missing or out-of-range optional weather fields instead of forwarding them', async () => {
     const result = await client(async () => Response.json(weatherBody({
       main: { temp: 50, humidity: 140 },
+      weather: [{ main: 'Clear' }],
       wind: { speed: -3 },
       sys: {},
       timezone: 'UTC',
       name: ''
     }))).weather({ lat: 1, lon: 2 });
-    expect(result.weather).toEqual({
-      weather: [{ main: 'Clear', description: 'clear sky' }],
+    expect(result.weather).toStrictEqual({
+      weather: [{ main: 'Clear' }],
       main: { temp: 50 },
       wind: {},
       sys: {}
@@ -111,6 +139,11 @@ describe('provider adapter', () => {
     expect(await client(async () => Response.json([])).search({ query: 'Atlantis', limit: 5 })).toEqual([]);
   });
 
+  test.each([[90, 180], [-90, -180]])('accepts a place on the edge of the map at %d, %d', async (lat, lon) => {
+    const place = await client(async () => Response.json([{ name: 'Edge', lat, lon }])).reverse({ lat, lon });
+    expect(place).toMatchObject({ name: 'Edge', lat, lon });
+  });
+
   test('a search returns at most the requested number of places', async () => {
     const places = ['A', 'B', 'C', 'D'].map((name, index) => ({ name, country: 'us', lat: index, lon: index }));
     const results = await client(async () => Response.json(places)).search({ query: 'x', limit: 2 });
@@ -122,10 +155,15 @@ describe('provider adapter', () => {
       { name: 'Detroit', state: 'Michigan', country: 'us', lat: 42.33, lon: -83.05 },
       { name: '', lat: 1, lon: 2 },
       { name: 'Detroit Lakes', country: 'us', lat: 'bad', lon: -95.85 },
+      { name: 'No longitude', lat: 1 },
       { name: 'Nowhere', lat: 91, lon: 0 },
-      { name: 'Nowhere', lat: 0, lon: -181 }
-    ])).search({ query: 'Detroit', limit: 5 });
-    expect(results).toEqual([
+      { name: 'Nowhere', lat: -91, lon: 0 },
+      { name: 'Nowhere', lat: 0, lon: 181 },
+      { name: 'Nowhere', lat: 0, lon: -181 },
+      null
+    ])).search({ query: 'Detroit', limit: 9 });
+    // toStrictEqual because toEqual ignores trailing undefined entries.
+    expect(results).toStrictEqual([
       { name: 'Detroit', state: 'Michigan', country: 'US', lat: 42.33, lon: -83.05 }
     ]);
   });
@@ -145,6 +183,7 @@ describe('provider adapter', () => {
 
   test.each([
     [429, 'rate_limited'],
+    [500, 'server_error'],
     [503, 'server_error'],
     [401, 'client_error'],
     [404, 'client_error']
@@ -191,9 +230,16 @@ describe('provider adapter', () => {
     expect(calls).toBe(0);
   });
 
-  test('a connection failure is a network error, not a timeout', async () => {
-    await expect(client(async () => { throw new TypeError('fetch failed'); }).weather({ lat: 1, lon: 2 }))
-      .rejects.toMatchObject({ kind: 'network_error' });
+  test('a connection failure is a network error that does not carry the request URL', async () => {
+    let error;
+    try {
+      await client(async (url) => { throw new TypeError(`fetch failed: ${url}`); }).weather({ lat: 1, lon: 2 });
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toMatchObject({ name: 'UpstreamError', kind: 'network_error', message: 'network_error' });
+    expect(error.cause).toBeUndefined();
+    expect(JSON.stringify({ ...error, stack: error.stack })).not.toContain('secret-key');
   });
 
   test('rejects unparseable JSON', async () => {
@@ -201,19 +247,48 @@ describe('provider adapter', () => {
       .rejects.toMatchObject({ kind: 'invalid_response' });
   });
 
+  test('reassembles a body that arrives in pieces, even mid-character', async () => {
+    const bytes = new TextEncoder().encode(JSON.stringify(weatherBody({ name: 'Montréal' })));
+    const accent = bytes.indexOf(0xc3);
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(bytes.slice(0, 10));
+        controller.enqueue(bytes.slice(10, accent + 1));
+        controller.enqueue(bytes.slice(accent + 1));
+        controller.close();
+      }
+    });
+    const result = await client(async () => new Response(body)).weather({ lat: 1, lon: 2 });
+    expect(result.weather.name).toBe('Montréal');
+  });
+
   // Each body is valid weather JSON, so only a size check can refuse it.
   describe('oversized responses', () => {
     const oversized = JSON.stringify(weatherBody({ padding: 'x'.repeat(2000) }));
 
-    test('accepts the same payload when it fits', async () => {
-      const result = await client(async () => new Response(oversized), { maximumBytes: 65536 })
+    test('accepts the same payload when it exactly fits', async () => {
+      const response = new Response(oversized, { headers: { 'content-length': String(oversized.length) } });
+      const result = await client(async () => response, { maximumBytes: oversized.length })
         .weather({ lat: 1, lon: 2 });
       expect(result.weather.main.temp).toBe(74.25);
     });
 
-    test('refuses a streamed body once it passes the limit', async () => {
-      await expect(client(async () => new Response(oversized)).weather({ lat: 1, lon: 2 }))
+    test('stops downloading a streamed body once it passes the limit', async () => {
+      const bytes = new TextEncoder().encode(oversized);
+      let sent = 0;
+      let cancelled = false;
+      const body = new ReadableStream({
+        pull(controller) {
+          if (sent >= bytes.length) return controller.close();
+          controller.enqueue(bytes.slice(sent, sent + 100));
+          sent += 100;
+        },
+        cancel() { cancelled = true; }
+      });
+      await expect(client(async () => new Response(body)).weather({ lat: 1, lon: 2 }))
         .rejects.toMatchObject({ kind: 'invalid_response' });
+      expect(cancelled).toBe(true);
+      expect(sent).toBeLessThan(bytes.length);
     });
 
     test('refuses on the declared length before reading the body', async () => {
@@ -228,7 +303,7 @@ describe('provider adapter', () => {
       expect(bodyRead).toBe(false);
     });
 
-    test('refuses a buffered body with no readable stream', async () => {
+    test('applies the limit to a buffered body with no readable stream', async () => {
       const fetchImpl = async () => ({
         status: 200,
         ok: true,
@@ -236,31 +311,41 @@ describe('provider adapter', () => {
         arrayBuffer: async () => new TextEncoder().encode(oversized).buffer
       });
       await expect(client(fetchImpl).weather({ lat: 1, lon: 2 })).rejects.toMatchObject({ kind: 'invalid_response' });
+      const result = await client(fetchImpl, { maximumBytes: oversized.length }).weather({ lat: 1, lon: 2 });
+      expect(result.weather.main.temp).toBe(74.25);
     });
   });
 
-  test('aborts a stalled request and classifies it as a timeout', async () => {
-    const fetchImpl = (_url, { signal }) => new Promise((_resolve, reject) => {
+  describe('timeout', () => {
+    afterEach(() => { jest.useRealTimers(); });
+
+    /** Never settles until the request is aborted, like a stalled connection. */
+    const stalled = (signal) => new Promise((_resolve, reject) => {
       signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
     });
-    await expect(client(fetchImpl, { timeoutMs: 10 }).weather({ lat: 1, lon: 2 }))
-      .rejects.toMatchObject({ kind: 'timeout' });
-  });
 
-  test('keeps the timeout active while reading the response body', async () => {
-    const fetchImpl = async (_url, { signal }) => ({
-      status: 200,
-      ok: true,
-      headers: { get: () => null },
-      body: {
-        getReader: () => ({
-          read: () => new Promise((_resolve, reject) => {
-            signal.addEventListener('abort', () => reject(new Error('body stalled')), { once: true });
-          })
-        })
-      }
+    // The signal is checked before the outcome is awaited: `expect(pending).rejects` blocks
+    // bun for good, so a lost timeout would hang the run instead of failing it.
+    test.each([
+      ['waiting for a response', (signal, reached) => { reached(signal); return stalled(signal); }],
+      ['reading the response body', async (signal, reached) => ({
+        status: 200,
+        ok: true,
+        headers: { get: () => null },
+        body: { getReader: () => ({ read: () => { reached(signal); return stalled(signal); } }) }
+      })]
+    ])('gives up on a request stalled while %s at the timeout, not before', async (_label, respond) => {
+      jest.useFakeTimers();
+      let outcome;
+      const signal = await new Promise((reached) => {
+        outcome = client((_url, options) => respond(options.signal, reached), { timeoutMs: 2000 })
+          .weather({ lat: 1, lon: 2 }).catch((error) => error);
+      });
+      jest.advanceTimersByTime(1999);
+      expect(signal.aborted).toBe(false);
+      jest.advanceTimersByTime(1);
+      expect(signal.aborted).toBe(true);
+      expect(await outcome).toMatchObject({ name: 'UpstreamError', kind: 'timeout' });
     });
-    await expect(client(fetchImpl, { timeoutMs: 10 }).weather({ lat: 1, lon: 2 }))
-      .rejects.toMatchObject({ kind: 'timeout' });
   });
 });

@@ -19,10 +19,8 @@ p{
     position: relative;
     width: auto;
     height: 100vh;
-    background-position: fixed;
     background-size: cover;
     background-repeat: no-repeat;
-    background-color: #000;
     overflow-x: hidden;
     overflow-y: hidden;
     background-color: black;
@@ -46,12 +44,7 @@ p{
 #background p,
 #background span,
 #background button,
-#background h1,
-#background h2,
-#background h3,
-#background h4,
-#background h5,
-#background h6 {
+#background h2 {
     text-shadow:
         -0.5px -0.5px 0 rgba(0, 0, 0, 0.8),
          0.5px -0.5px 0 rgba(0, 0, 0, 0.8),
@@ -81,9 +74,22 @@ p{
     border-bottom-color: rgba(255, 255, 255, 0.55);
 }
 
+/* Only used while the hyperspace animation is off; the delay keeps it off quick loads. */
 .loading {
-   font-size: 43pt; 
+    margin: 0 auto;
+    font-size: 1rem;
+    font-weight: 500;
+    letter-spacing: 0.04em;
+    text-align: center;
+    color: rgba(255, 255, 255, 0.7);
+    animation: loadingIn 0.2s ease 0.8s both;
 }
+
+@keyframes loadingIn {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+
 .video-wrapper {
     position: absolute;
     inset: 0;
@@ -290,6 +296,8 @@ p{
 .center {
     display: flex;
     flex-direction: column;
+    /* fixed, as the taller lines of Chinese fonts push the links into the description */
+    line-height: 1.14;
 }
 
 .center1 {
@@ -309,7 +317,6 @@ p{
 .center3 {
     font-size: 14pt;
     font-weight: 500;
-    right: 180px;
 }
 
 .planetText {
@@ -343,10 +350,8 @@ p{
 
 .bottomText {
     position: relative;
-    flex-wrap: wrap;
     font-size: 16pt;
     font-weight: 400;
-    flex-grow: 2;
     max-width: 100%;
     padding-bottom: 30px;
 }
@@ -359,7 +364,6 @@ p{
     flex-direction: column;
     align-items: flex-end;
     gap: 6px;
-    color: rgba(255, 255, 255, 0.9);
     font-family: "Open Sans", sans-serif;
     text-align: right;
 }
@@ -367,14 +371,6 @@ p{
 #LastUpdated {
     font-size: 0.8rem;
     color: rgba(255, 255, 255, 0.7);
-}
-
-a:hover {
-    color: blue;
-}
-
-a:visited {
-    color: darkmagenta;
 }
 
 .newtab-extras {
@@ -417,6 +413,11 @@ a:visited {
     outline: none;
     box-sizing: border-box;
     transition: background 0.2s ease;
+}
+
+/* The error screen and the still loading screen are plain black, which hides a dark fill */
+#background:is([class=""], .hyperspace) :is(.search-input, .google-apps-button) {
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.35);
 }
 
 .search-input::placeholder {
@@ -482,7 +483,6 @@ a:visited {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    text-shadow: none;
 }
 
 .suggestion-url {
@@ -491,7 +491,6 @@ a:visited {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    text-shadow: none;
 }
 
 .shortcuts-grid {
@@ -519,11 +518,6 @@ a:visited {
 
 .shortcut-tile:hover {
     transform: scale(1.08);
-    color: #fff;
-}
-
-.shortcut-tile:visited {
-    color: #fff;
 }
 
 .shortcut-icon {
@@ -549,7 +543,6 @@ a:visited {
     font-size: 18px;
     font-weight: 600;
     color: #fff;
-    text-shadow: none;
 }
 
 .shortcut-label {
@@ -562,7 +555,8 @@ a:visited {
     opacity: 0.85;
 }
 
-@media (max-height: 600px) {
+/* a wide window fits the row a little further down than a narrow one */
+@media (max-height: 560px), (max-height: 600px) and (max-width: 1199px) {
     .shortcuts-grid {
         display: none;
     }
@@ -572,6 +566,15 @@ a:visited {
     position: fixed;
     top: 16px;
     right: 16px;
+}
+
+/* `#background > *` outranks a plain class. The open panel has to sit above the description,
+   which would otherwise take clicks meant for its last rows, and below the passport. */
+#background > .google-apps-launcher {
+    z-index: 2;
+}
+
+#background > .passport {
     z-index: 20;
 }
 
@@ -591,15 +594,13 @@ a:visited {
     border: none;
     border-radius: 50%;
     background: rgba(0, 0, 0, 0.35);
-    color: rgba(255, 255, 255, 0.9);
     cursor: pointer;
-    transition: background 0.15s ease, color 0.15s ease;
+    transition: background 0.15s ease;
 }
 
 .google-apps-button:hover,
 .google-apps-button:focus-visible {
     background: rgba(0, 0, 0, 0.55);
-    color: #fff;
     outline: none;
 }
 
@@ -613,6 +614,10 @@ a:visited {
     top: calc(100% + 8px);
     right: 0;
     width: 288px;
+    /* 64px above the panel, 26px of its own padding and border, 16px below */
+    max-height: calc(100vh - 106px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
     padding: 12px;
     border-radius: 12px;
     background: rgba(20, 20, 24, 0.92);
@@ -648,10 +653,6 @@ a:visited {
     outline: none;
 }
 
-.google-apps-item:visited {
-    color: #fff;
-}
-
 .google-apps-icon {
     display: flex;
     align-items: center;
@@ -683,7 +684,103 @@ a:visited {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+}
+
+.kessillion {
+    position: fixed;
+    bottom: 24px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    border: 1px solid rgba(255, 232, 31, 0.55);
+    border-radius: 12px;
+    background: rgba(6, 10, 18, 0.86);
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+}
+
+.kessillion.hidden,
+.kessillion.hyperspace-hidden {
+    display: none;
+}
+
+.kessillion-link {
+    display: grid;
+    grid-template-columns: auto auto;
+    column-gap: 14px;
+    align-items: center;
+    padding: 9px 6px 9px 14px;
+    border-radius: 11px;
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+.kessillion-icon {
+    grid-row: 1 / 3;
+    width: 47px;
+    height: 44px;
+}
+
+#background .kessillion-title,
+#background .kessillion-line,
+#background .kessillion-close {
     text-shadow: none;
+}
+
+.kessillion-title {
+    align-self: end;
+    font-size: 18px;
+    font-weight: 700;
+    line-height: 1.25;
+    color: #ffe81f;
+}
+
+.kessillion-line {
+    align-self: start;
+    font-size: 14px;
+    line-height: 1.35;
+}
+
+.kessillion:has(.kessillion-link:hover) {
+    border-color: #ffe81f;
+    background: #060a12;
+}
+
+.kessillion-close {
+    align-self: stretch;
+    width: 40px;
+    border: none;
+    border-radius: 11px;
+    background: transparent;
+    font-size: 20px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.kessillion-close:hover {
+    color: #ffe81f;
+}
+
+.kessillion-link:focus-visible,
+.kessillion-close:focus-visible {
+    outline: 2px solid #ffe81f;
+    outline-offset: 2px;
+}
+
+/* beside the Explore button, clear of the location in the other corner */
+@media (max-width: 1000px) {
+    .kessillion {
+        bottom: 70px;
+        left: 18px;
+        transform: none;
+    }
+}
+
+/* no free corner left; the Explore menu still has the link */
+@media (max-width: 760px) {
+    .kessillion {
+        display: none;
+    }
 }
 
 .explore-menu {
@@ -691,12 +788,10 @@ a:visited {
     --explore-edge: rgba(255, 255, 255, 0.13);
     --explore-surface: rgba(6, 10, 18, 0.66);
     --explore-surface-strong: rgba(6, 10, 18, 0.86);
-    --explore-fog: #f2ebe0;
 
     position: fixed;
     left: 18px;
     bottom: 16px;
-    z-index: 4;
     font-family: "Open Sans", sans-serif;
 }
 
@@ -737,7 +832,6 @@ a:visited {
     backdrop-filter: blur(10px);
     -webkit-backdrop-filter: blur(10px);
     box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
-    color: var(--explore-fog);
     cursor: pointer;
     transition: background 0.2s ease, border-color 0.2s ease,
         padding 0.22s ease, box-shadow 0.2s ease;
@@ -757,7 +851,6 @@ a:visited {
     border-color: rgba(255, 255, 255, 0.22);
     padding-right: 14px;
     box-shadow: 0 4px 16px rgba(0, 0, 0, 0.38);
-    outline: none;
 }
 
 .explore-menu-button:focus-visible {
@@ -772,15 +865,13 @@ a:visited {
     flex: 0 0 auto;
     width: 19px;
     height: 19px;
-    color: var(--explore-fog);
     opacity: 0.82;
-    transition: color 0.2s ease, opacity 0.2s ease;
+    transition: opacity 0.2s ease;
 }
 
 .explore-menu-button:hover .explore-menu-icon,
 .explore-menu-button:focus-visible .explore-menu-icon,
 .explore-menu-button[aria-expanded="true"] .explore-menu-icon {
-    color: var(--explore-brass);
     opacity: 1;
 }
 
@@ -829,7 +920,10 @@ a:visited {
     position: absolute;
     left: 0;
     bottom: calc(100% + 10px);
-    min-width: 190px;
+    box-sizing: border-box;
+    width: max-content;
+    min-width: 204px;
+    max-width: calc(100vw - 36px);
     padding: 6px;
     border-radius: 12px;
     border: 1px solid rgba(230, 195, 92, 0.22);
@@ -850,14 +944,12 @@ a:visited {
     width: 100%;
     border: none;
     background: transparent;
-    color: rgba(255, 255, 255, 0.9);
     font-size: 0.8rem;
     letter-spacing: 0.2px;
     text-align: left;
     padding: 9px 10px;
     border-radius: 7px;
     cursor: pointer;
-    text-shadow: none;
     text-decoration: none;
     box-sizing: border-box;
 }
@@ -887,11 +979,6 @@ a:visited {
     opacity: 1;
 }
 
-.explore-menu-item.hidden,
-.explore-menu-item[hidden] {
-    display: none;
-}
-
 .explore-menu-separator {
     height: 1px;
     margin: 4px 6px;
@@ -908,7 +995,6 @@ a:visited {
 
     position: fixed;
     inset: 0;
-    z-index: 20;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -917,13 +1003,6 @@ a:visited {
     background: transparent;
     font-family: "Open Sans", "Segoe UI", sans-serif;
     transition: background 0.22s ease;
-}
-
-.passport p,
-.passport h2,
-.passport button,
-.passport span {
-    text-shadow: none;
 }
 
 .passport.hidden {
@@ -940,14 +1019,6 @@ a:visited {
     width: min(560px, calc(100vw - 40px));
     max-height: min(86vh, 720px);
     overflow: auto;
-    transform: translateY(10px) scale(0.985);
-    opacity: 0;
-    transition: opacity 0.22s ease, transform 0.22s ease;
-}
-
-.passport-panel:not(.hidden) {
-    opacity: 1;
-    transform: translateY(0) scale(1);
 }
 
 .passport-panel.hidden {
@@ -967,7 +1038,6 @@ a:visited {
         0 24px 60px rgba(0, 0, 0, 0.55),
         inset 0 0 0 1px rgba(255, 255, 255, 0.03),
         inset 0 0 40px rgba(0, 0, 0, 0.25);
-    text-shadow: none;
 }
 
 .passport-dossier::before,
@@ -1021,7 +1091,6 @@ a:visited {
     line-height: 1.15;
     text-transform: none;
     color: var(--dossier-fog);
-    text-shadow: none;
 }
 
 .passport-count {
@@ -1030,7 +1099,6 @@ a:visited {
     font-size: 0.82rem;
     letter-spacing: 0.04em;
     color: var(--dossier-mute);
-    text-shadow: none;
 }
 
 .passport-progress {
@@ -1154,7 +1222,6 @@ a:visited {
     letter-spacing: 0.04em;
     line-height: 1.2;
     color: rgba(255, 255, 255, 0.96);
-    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
     background: linear-gradient(180deg, transparent, rgba(0, 0, 0, 0.78) 55%);
 }
 
@@ -1239,7 +1306,15 @@ a:visited {
     letter-spacing: 0.03em;
     line-height: 1.4;
     color: var(--dossier-mute);
-    text-shadow: none;
+}
+
+.passport-trivia {
+    display: inline-block;
+    margin-top: 10px;
+    font-size: 0.8rem;
+    line-height: 1.4;
+    color: #e6c35c;
+    text-underline-offset: 3px;
 }
 
 @media (max-width: 560px) {
@@ -1274,16 +1349,11 @@ a:visited {
 
 @media (prefers-reduced-motion: reduce) {
     .passport,
-    .passport-panel,
     .passport-progress-bar,
     .passport-stamp-art,
     .passport-stamp-requirement,
     .passport-stamp-name {
         transition: none;
-    }
-
-    .passport-panel {
-        transform: none;
     }
 }
 

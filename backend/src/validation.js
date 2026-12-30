@@ -86,7 +86,7 @@ export function parseRequest(event) {
 
   if (method === 'OPTIONS') {
     if (route === 'Unknown') throw new HttpError(404, 'not_found');
-    return { route, kind: 'preflight' };
+    return { kind: 'preflight' };
   }
   if (method !== 'GET') {
     throw new HttpError(405, 'method_not_allowed', { headers: { Allow: 'GET, OPTIONS' } });
@@ -99,11 +99,11 @@ export function parseRequest(event) {
     const precision = route === 'Weather'
       ? WEATHER_COORDINATE_PRECISION
       : REVERSE_COORDINATE_PRECISION;
-    return { route, kind: route.toLowerCase(), ...parseCoordinates(parameters, precision) };
+    return { kind: route.toLowerCase(), ...parseCoordinates(parameters, precision) };
   }
 
   requireOnly(parameters, ['q'], ['limit']);
-  return { route, kind: 'search', ...parseSearch(parameters) };
+  return { kind: 'search', ...parseSearch(parameters) };
 }
 
 export function routeName(event) {

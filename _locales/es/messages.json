@@ -26,6 +26,9 @@
   "location_display_unknown": {
     "message": "Mostrando el clima en: tu área"
   },
+  "newtab_loading": {
+    "message": "Cargando tu clima…"
+  },
   "last_updated_placeholder": {
     "message": "Última actualización: --"
   },
@@ -108,7 +111,7 @@
     "message": "Ahch-To"
   },
   "planet_ahchTo_summary": {
-    "message": "$1, $2 con turbonadas"
+    "message": "$1, $2 con cielo gris"
   },
   "planet_ahchTo_description": {
     "message": "Hogar del primer templo Jedi, oculto en un océano sin fin"
@@ -144,7 +147,7 @@
     "message": "Coruscant"
   },
   "planet_coruscant_summary": {
-    "message": "$1, $2 con frío"
+    "message": "$1, $2 con temperatura templada"
   },
   "planet_coruscant_description": {
     "message": "Capital de la galaxia"
@@ -170,47 +173,56 @@
   "search_placeholder": {
     "message": "Buscar o escribir una URL"
   },
-  "popup_newtab_title": {
-    "message": "Elementos de nueva pestaña"
-  },
-  "popup_newtab_hint": {
-    "message": "Elige qué elementos aparecen en la nueva pestaña."
-  },
-  "popup_show_search_bar": {
-    "message": "Mostrar barra de búsqueda"
-  },
-  "popup_show_shortcuts": {
-    "message": "Mostrar atajos"
-  },
-  "popup_show_google_apps": {
-    "message": "Mostrar apps de Google"
+  "popup_show_history_suggestions": {
+    "message": "Sugerencias de mi historial"
   },
   "google_apps_button_label": {
     "message": "Apps de Google"
   },
+  "popup_show_hyperspace": {
+    "message": "Animación de hiperespacio brillante y rápida"
+  },
   "popup_show_extras_hyperspace": {
-    "message": "Mostrar la barra de búsqueda y los atajos durante el hiperespacio"
+    "message": "Búsqueda y enlaces durante el hiperespacio"
   },
-  "popup_permission_denied_search": {
-    "message": "Permiso requerido. Activa esta opción de nuevo para volver a solicitarlo."
+  "popup_pinned_title": {
+    "message": "Enlaces fijados"
   },
-  "popup_permission_denied_shortcuts": {
-    "message": "Permiso requerido. Activa esta opción de nuevo para volver a solicitarlo."
+  "popup_pinned_url_label": {
+    "message": "Dirección web"
+  },
+  "popup_pinned_name_label": {
+    "message": "Nombre (opcional)"
+  },
+  "popup_pinned_add": {
+    "message": "Agregar"
+  },
+  "popup_pinned_remove": {
+    "message": "Quitar"
+  },
+  "popup_pinned_remove_label": {
+    "message": "Quitar $1"
+  },
+  "popup_pinned_added": {
+    "message": "Se agregó $1."
+  },
+  "popup_pinned_removed": {
+    "message": "Se quitó $1."
+  },
+  "popup_pinned_invalid": {
+    "message": "Escribe una dirección web, como example.com."
+  },
+  "popup_pinned_duplicate": {
+    "message": "Ese enlace ya está fijado."
+  },
+  "popup_pinned_full": {
+    "message": "Puedes fijar hasta $1 enlaces. Quita uno para agregar otro."
+  },
+  "popup_pinned_save_failed": {
+    "message": "No se pudieron guardar los enlaces fijados. Inténtalo de nuevo."
   },
   "popup_title": {
     "message": "Star Wars Weather"
-  },
-  "popup_settings_kicker": {
-    "message": "Preferencias"
-  },
-  "popup_subtitle": {
-    "message": "Ajusta la nueva pestaña a tu gusto: unidades, idioma, ubicación y extras."
-  },
-  "popup_units_title": {
-    "message": "Unidades de temperatura"
-  },
-  "popup_units_hint": {
-    "message": "Elige tu unidad de temperatura preferida."
   },
   "units_fahrenheit_label": {
     "message": "Fahrenheit"
@@ -242,38 +254,14 @@
   "tour_back": {
     "message": "Atrás"
   },
-  "tour_keyboard_hint": {
-    "message": "Usa ← → para cambiar de mundo"
-  },
   "tour_time_of_day_label": {
     "message": "Hora del día"
   },
-  "popup_language_title": {
-    "message": "Idioma"
-  },
-  "popup_language_hint": {
-    "message": "Es posible que las traducciones no sean perfectas."
-  },
-  "popup_language_report": {
-    "message": "¿Ves una mala traducción? <a href=\"https://github.com/vaughnbosu/StarWarsWeatherExtension/issues/new?title=Translation+issue&body=Language%3A%20%0AWhere%20it%20appears%3A%20%0AWhat%20it%20says%3A%20%0ASuggested%20fix%3A%20\" target=\"_blank\" rel=\"noopener\">Repórtala</a>."
-  },
-  "language_english_label": {
-    "message": "🇺🇸 Inglés"
-  },
-  "language_spanish_label": {
-    "message": "🇪🇸 Español"
-  },
-  "language_chinese_label": {
-    "message": "🇹🇼 繁體中文"
-  },
   "popup_links_title": {
-    "message": "Más recursos"
+    "message": "Acerca de"
   },
   "popup_manual_location_title": {
-    "message": "Ubicación manual"
-  },
-  "popup_manual_location_hint": {
-    "message": "Si el acceso a la ubicación está bloqueado, busca una ciudad (p. ej., \"París\" o \"París, FR\") y elige un resultado."
+    "message": "Ciudad"
   },
   "popup_manual_location_placeholder": {
     "message": "Ciudad o Ciudad, País"
@@ -281,200 +269,185 @@
   "popup_manual_location_search": {
     "message": "Buscar"
   },
-  "popup_manual_location_clear": {
-    "message": "Usar ubicación actual"
-  },
   "popup_manual_location_searching": {
-    "message": "Buscando..."
+    "message": "Buscando…"
   },
   "popup_manual_location_no_results": {
-    "message": "No se encontró ninguna ciudad que coincida."
-  },
-  "popup_manual_location_error": {
-    "message": "No se pudieron obtener las ciudades. Inténtalo de nuevo."
-  },
-  "popup_manual_location_selected": {
-    "message": "Ubicación manual establecida: $1."
+    "message": "No encontramos esa ciudad. Revisa cómo se escribe o prueba con una ciudad grande cercana."
   },
   "popup_manual_location_auto": {
-    "message": "Usando la ubicación automática."
+    "message": "Usando tu ubicación."
   },
   "popup_link_rate": {
-    "message": "¿Te gusta la extensión? Califícala en la <a href=\"https://chrome.google.com/webstore/detail/star-wars-weather/hjphhbgleggdljkdlmlblbamlnkmdgag\" target=\"_blank\" rel=\"noopener\">Chrome Web Store</a>."
+    "message": "Calificar"
   },
   "popup_link_bug": {
-    "message": "¿Encontraste un error? Abre una incidencia en <a href=\"https://github.com/vaughnbosu/StarWarsWeatherExtension/issues\" target=\"_blank\" rel=\"noopener\">GitHub</a>."
+    "message": "Reportar un error"
   },
   "popup_link_source": {
-    "message": "Explora el <a href=\"https://github.com/vaughnbosu/StarWarsWeatherExtension\" target=\"_blank\" rel=\"noopener\">código fuente</a> o lee las <a href=\"./FAQ.html\" target=\"_blank\" rel=\"noopener\">preguntas frecuentes</a>."
+    "message": "Código fuente"
   },
   "popup_link_author": {
     "message": "Creado por <a href=\"https://www.github.com/vaughnbosu\" target=\"_blank\" rel=\"noopener\">vwbosu</a>, inspirado en <a href=\"https://www.tomscott.com/weather/starwars/\" target=\"_blank\" rel=\"noopener\">Tom Scott</a>."
   },
+  "popup_all_settings": {
+    "message": "Todos los ajustes"
+  },
+  "popup_link_faq": {
+    "message": "Preguntas frecuentes"
+  },
+  "popup_link_history": {
+    "message": "Qué pasa con mi historial"
+  },
+  "popup_link_translation": {
+    "message": "Reportar una mala traducción"
+  },
+  "popup_link_coffee": {
+    "message": "Invítame un café"
+  },
   "popup_link_survey": {
-    "message": "Completa una breve <a href=\"https://forms.gle/NdQuhGarp7cKoZTp7\" target=\"_blank\" rel=\"noopener\">encuesta</a> o <a href=\"https://www.buymeacoffee.com/vaughnbosu\" target=\"_blank\" rel=\"noopener\">invítame a un café</a>."
+    "message": "Responder la encuesta"
   },
-  "onboarding_welcome_title": {
-    "message": "Te damos la bienvenida a Star Wars Weather"
+  "onboarding_start_hot": {
+    "message": "Cuando hace calor,"
   },
-  "onboarding_welcome_subtitle": {
-    "message": "Tu nueva pestaña mostrará condiciones del clima asociadas a planetas de Star Wars. Vamos a configurar la extensión."
+  "onboarding_start_rain": {
+    "message": "Cuando llueve,"
   },
-  "onboarding_welcome_cta": {
-    "message": "Comenzar"
+  "onboarding_start_snow": {
+    "message": "Cuando nieva,"
   },
-  "onboarding_location_title": {
-    "message": "¿Cómo quieres que encontremos tu clima?"
+  "onboarding_start_planet": {
+    "message": "tu nueva pestaña es $1."
   },
-  "onboarding_location_subtitle": {
-    "message": "Elige cómo la extensión determina tu ubicación."
-  },
-  "onboarding_location_auto_label": {
+  "onboarding_use_location": {
     "message": "Usar mi ubicación"
   },
-  "onboarding_location_auto_hint": {
-    "message": "Detectar tu ubicación automáticamente"
+  "onboarding_type_city": {
+    "message": "Escribir mi ciudad"
   },
-  "onboarding_location_manual_label": {
-    "message": "Buscar una ciudad"
+  "onboarding_press_allow": {
+    "message": "Pulsa Permitir en el aviso que acaba de abrir tu navegador."
   },
-  "onboarding_location_manual_hint": {
-    "message": "Escribe el nombre de una ciudad para establecer tu ubicación"
+  "onboarding_type_city_instead": {
+    "message": "Prefiero escribir mi ciudad"
   },
-  "onboarding_auto_detecting": {
-    "message": "Detectando tu ubicación..."
+  "onboarding_blocked": {
+    "message": "Tu ubicación está bloqueada."
   },
-  "onboarding_auto_success": {
-    "message": "Ubicación encontrada: $1"
+  "onboarding_failed": {
+    "message": "No se pudo encontrar tu ubicación."
   },
-  "onboarding_auto_error": {
-    "message": "No pudimos acceder a tu ubicación. Los servicios de ubicación pueden estar desactivados."
+  "onboarding_which_city": {
+    "message": "¿En qué ciudad estás?"
   },
-  "onboarding_auto_retry": {
-    "message": "Intentar de nuevo"
+  "onboarding_city": {
+    "message": "Ciudad"
   },
-  "onboarding_auto_switch_manual": {
-    "message": "Buscar una ciudad en su lugar"
+  "onboarding_unblock": {
+    "message": "Cómo desbloquearla"
   },
-  "onboarding_troubleshoot_toggle": {
-    "message": "Cómo activar los servicios de ubicación"
+  "onboarding_try_again": {
+    "message": "Probar otra vez con mi ubicación"
   },
-  "onboarding_troubleshoot_chrome_title": {
-    "message": "En Chrome:"
+  "onboarding_skip": {
+    "message": "Omitir"
   },
-  "onboarding_troubleshoot_chrome_steps": {
-    "message": "Ve a Configuración > Privacidad y seguridad > Configuración de sitios > Ubicación, y activa \"Los sitios pueden solicitar tu ubicación\"."
-  },
-  "onboarding_troubleshoot_mac_title": {
-    "message": "En macOS:"
-  },
-  "onboarding_troubleshoot_mac_steps": {
-    "message": "Abre Ajustes del Sistema > Privacidad y seguridad > Servicios de ubicación. Asegúrate de que esté activado y Google Chrome esté marcado."
-  },
-  "onboarding_troubleshoot_windows_title": {
-    "message": "En Windows:"
-  },
-  "onboarding_troubleshoot_windows_steps": {
-    "message": "Abre Configuración > Privacidad > Ubicación y asegúrate de que el acceso a la ubicación esté activado."
-  },
-  "onboarding_manual_search_placeholder": {
-    "message": "Ciudad o Ciudad, País"
-  },
-  "onboarding_manual_search_btn": {
-    "message": "Buscar"
-  },
-  "onboarding_manual_no_results": {
-    "message": "No se encontró ninguna ciudad que coincida. Prueba con otra búsqueda."
-  },
-  "onboarding_manual_error": {
-    "message": "No se pudieron buscar ciudades. Inténtalo de nuevo."
-  },
-  "onboarding_manual_searching": {
-    "message": "Buscando..."
-  },
-  "onboarding_back_to_choices": {
+  "onboarding_back": {
     "message": "Volver"
   },
-  "onboarding_prefs_title": {
-    "message": "Configura tus preferencias"
+  "onboarding_no_match": {
+    "message": "No encontramos «$1». Revisa cómo se escribe o prueba con una ciudad grande cercana."
   },
-  "onboarding_prefs_subtitle": {
-    "message": "Personaliza tu experiencia de nueva pestaña."
+  "onboarding_search_error": {
+    "message": "La búsqueda de ciudades no funciona. Prueba otra vez en un minuto."
   },
-  "onboarding_prefs_units_label": {
-    "message": "Unidades de temperatura"
+  "onboarding_change_city": {
+    "message": "Cambiar de ciudad"
   },
-  "onboarding_prefs_search_label": {
-    "message": "Mostrar barra de búsqueda"
+  "onboarding_found_snowing": {
+    "message": "Está nevando en $1, así que te toca $2."
   },
-  "onboarding_prefs_search_hint": {
-    "message": "Agrega una barra de búsqueda a tu nueva pestaña"
+  "onboarding_found_freezing": {
+    "message": "Está helando en $1, así que te toca $2."
   },
-  "onboarding_prefs_shortcuts_label": {
-    "message": "Mostrar atajos"
+  "onboarding_found_raining": {
+    "message": "Está lloviendo en $1, así que te toca $2."
   },
-  "onboarding_prefs_shortcuts_hint": {
-    "message": "Muestra tus sitios más visitados en tu nueva pestaña"
+  "onboarding_found_foggy": {
+    "message": "Hay niebla en $1, así que te toca $2."
   },
-  "onboarding_prefs_google_apps_label": {
-    "message": "Mostrar apps de Google"
+  "onboarding_found_stormy": {
+    "message": "Hay temporal en $1, así que te toca $2."
   },
-  "onboarding_prefs_google_apps_hint": {
-    "message": "Muestra un lanzador de apps de Google en tu nueva pestaña"
+  "onboarding_found_overcast": {
+    "message": "Está nublado en $1, así que te toca $2."
   },
-  "onboarding_prefs_continue": {
-    "message": "Continuar"
+  "onboarding_found_windy": {
+    "message": "Hace mucho viento en $1, así que te toca $2."
   },
-  "onboarding_permission_denied": {
-    "message": "Permiso requerido. Activa esta opción de nuevo para volver a solicitarlo."
+  "onboarding_found_dusty": {
+    "message": "Hay mucho polvo en $1, así que te toca $2."
   },
-  "onboarding_done_title": {
-    "message": "¡Todo listo!"
+  "onboarding_found_warm": {
+    "message": "Hace buen tiempo en $1, así que te toca $2."
   },
-  "onboarding_done_subtitle": {
-    "message": "Abre una nueva pestaña para ver tu clima al estilo Star Wars."
+  "onboarding_found_muggy": {
+    "message": "Hace bochorno en $1, así que te toca $2."
   },
-  "onboarding_done_location_auto": {
-    "message": "Usando tu ubicación actual"
+  "onboarding_found_hazy": {
+    "message": "Hay bruma en $1, así que te toca $2."
   },
-  "onboarding_done_location_manual": {
-    "message": "Mostrando el clima de $1"
+  "onboarding_found_chilly": {
+    "message": "Hace frío en $1, así que te toca $2."
   },
-  "onboarding_done_units": {
-    "message": "Unidades: $1"
+  "onboarding_found_mild": {
+    "message": "Está templado en $1, así que te toca $2."
   },
-  "onboarding_done_search_on": {
-    "message": "Barra de búsqueda: Activada"
+  "onboarding_found_hot": {
+    "message": "Hace calor en $1, así que te toca $2."
   },
-  "onboarding_done_search_off": {
-    "message": "Barra de búsqueda: Desactivada"
+  "onboarding_found_scorching": {
+    "message": "Hace un calor abrasador en $1, así que te toca $2."
   },
-  "onboarding_done_shortcuts_on": {
-    "message": "Atajos: Activados"
+  "onboarding_found_no_city": {
+    "message": "Afuera es como estar en $1."
   },
-  "onboarding_done_shortcuts_off": {
-    "message": "Atajos: Desactivados"
+  "onboarding_no_weather": {
+    "message": "El clima de $1 aún no se ha cargado."
   },
-  "onboarding_done_google_apps_on": {
-    "message": "Apps de Google: Activadas"
+  "onboarding_no_weather_no_city": {
+    "message": "Tu clima aún no se ha cargado."
   },
-  "onboarding_done_google_apps_off": {
-    "message": "Apps de Google: Desactivadas"
+  "onboarding_skipped": {
+    "message": "Todavía no has elegido ciudad."
   },
-  "onboarding_done_hint": {
-    "message": "Puedes cambiar estos ajustes en cualquier momento desde la configuración de la extensión."
+  "onboarding_skipped_later": {
+    "message": "Puedes agregar una en Ajustes."
   },
-  "onboarding_done_cta": {
-    "message": "Abrir nueva pestaña"
+  "onboarding_units_label": {
+    "message": "Temperatura"
   },
-  "onboarding_troubleshoot_faq_link": {
-    "message": "Para instrucciones detalladas, consulta las <a href=\"./FAQ.html#location-services\" target=\"_blank\" rel=\"noopener\">preguntas frecuentes</a>."
+  "onboarding_show": {
+    "message": "Mostrar en mi nueva pestaña"
   },
-  "onboarding_done_bookmarks_tip": {
-    "message": "¿No ves la barra de marcadores? Presiona Ctrl+Shift+B (Cmd+Shift+B en Mac) para mostrarla. <a href=\"./FAQ.html#bookmarks\" target=\"_blank\" rel=\"noopener\">Más información</a>"
+  "onboarding_search_bar": {
+    "message": "Barra de búsqueda"
   },
-  "onboarding_done_faq_link": {
-    "message": "¿Tienes preguntas? Consulta las <a href=\"./FAQ.html\" target=\"_blank\" rel=\"noopener\">preguntas frecuentes</a> para obtener consejos sobre el pie de página de Chrome, las actualizaciones del clima y mucho más."
+  "onboarding_sites": {
+    "message": "Sitios más visitados"
+  },
+  "onboarding_sites_refused": {
+    "message": "Falta tu permiso"
+  },
+  "onboarding_google_apps": {
+    "message": "Apps de Google"
+  },
+  "onboarding_open": {
+    "message": "Abrir mi nueva pestaña"
+  },
+  "onboarding_language_label": {
+    "message": "Idioma"
   },
   "explore_menu_label": {
     "message": "Explorar"
@@ -491,6 +464,18 @@
   "passport_hint": {
     "message": "Los sellos se desbloquean cuando el clima local coincide con un mundo."
   },
+  "passport_trivia": {
+    "message": "¿Conoces estos mundos? Juega el Kessillion de hoy (en inglés)"
+  },
+  "trivia_link": {
+    "message": "Jugar el Kessillion de hoy"
+  },
+  "kessillion_line": {
+    "message": "Siete preguntas de Star Wars, en inglés"
+  },
+  "kessillion_close": {
+    "message": "Ocultar este botón"
+  },
   "passport_close": {
     "message": "Cerrar"
   },
@@ -499,51 +484,6 @@
   },
   "passport_stamp_locked": {
     "message": "$1 bloqueado"
-  },
-  "planet_reason_hoth_snow": {
-    "message": "Coincidencia: nieve → Hoth"
-  },
-  "planet_reason_hoth_cold": {
-    "message": "Coincidencia: temp ≤ 32°F → Hoth"
-  },
-  "planet_reason_kamino_rain": {
-    "message": "Coincidencia: lluvia / tormentas → Kamino"
-  },
-  "planet_reason_endor_fog": {
-    "message": "Coincidencia: niebla → Endor"
-  },
-  "planet_reason_bespin_wind": {
-    "message": "Coincidencia: viento ≥ 35 mph → Bespin"
-  },
-  "planet_reason_scarif_tropical": {
-    "message": "Coincidencia: 70–85°F cielo despejado → Scarif"
-  },
-  "planet_reason_dagobah_humid": {
-    "message": "Coincidencia: humedad ≥ 93% y calor → Dagobah"
-  },
-  "planet_reason_ahchTo_squall": {
-    "message": "Coincidencia: turbonadas → Ahch-To"
-  },
-  "planet_reason_geonosis_sandstorm": {
-    "message": "Coincidencia: arena / polvo → Geonosis"
-  },
-  "planet_reason_nevarro_ash": {
-    "message": "Coincidencia: ceniza / humo / bruma → Nevarro"
-  },
-  "planet_reason_naboo_chilly": {
-    "message": "Coincidencia: 33–54°F → Naboo"
-  },
-  "planet_reason_coruscant_mild": {
-    "message": "Coincidencia: 55–79°F → Coruscant"
-  },
-  "planet_reason_coruscant_default": {
-    "message": "Coincidencia: condiciones por defecto → Coruscant"
-  },
-  "planet_reason_tatooine_hot": {
-    "message": "Coincidencia: 80–95°F → Tatooine"
-  },
-  "planet_reason_mustafar_scorching": {
-    "message": "Coincidencia: temp ≥ 96°F → Mustafar"
   },
   "passport_requirement_label": {
     "message": "Requiere"
@@ -561,13 +501,13 @@
     "message": "Viento de 35 mph o más"
   },
   "passport_requirement_scarif": {
-    "message": "$1–$2 con cielo despejado"
+    "message": "$1–$2 con cielo despejado o casi"
   },
   "passport_requirement_dagobah": {
-    "message": "Humedad del 93% o más, por encima de $1"
+    "message": "$1 o más, con humedad del 93% o más"
   },
   "passport_requirement_ahchTo": {
-    "message": "Turbonadas repentinas"
+    "message": "Turbonadas, o $1–$2 con cielo cubierto de día"
   },
   "passport_requirement_geonosis": {
     "message": "Tormentas de arena o polvo en suspensión"

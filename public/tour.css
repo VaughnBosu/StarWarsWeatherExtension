@@ -217,13 +217,6 @@ body {
     color: var(--tour-accent);
 }
 
-.tour-hint {
-    margin: 0;
-    font-size: 12px;
-    letter-spacing: 0.08em;
-    color: rgba(244, 239, 228, 0.48);
-}
-
 .hoth { background-image: url("/public/assets/hoth.webp"); }
 .endor { background-image: url("/public/assets/endor.webp"); }
 .kamino { background-image: url("/public/assets/kamino.webp"); }

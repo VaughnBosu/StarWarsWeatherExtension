@@ -67,6 +67,15 @@
             </div>
         </section>
 
+        <aside id="kessillion" class="kessillion hidden" aria-label="Kessillion">
+            <a class="kessillion-link" href="https://kessillion.com/?utm_source=star-wars-weather&amp;utm_content=newtab" target="_blank" rel="noopener">
+                <img class="kessillion-icon" src="/public/assets/icons/ui/kessillion.svg" alt="" width="47" height="44">
+                <span class="kessillion-title">Play Today's Kessillion</span>
+                <span class="kessillion-line">Seven Star Wars trivia questions</span>
+            </a>
+            <button type="button" class="kessillion-close" aria-label="Hide this button">×</button>
+        </aside>
+
         <aside id="exploreMenu" class="explore-menu hidden">
             <button type="button" id="exploreMenuButton" class="explore-menu-button" aria-haspopup="true" aria-expanded="false" aria-controls="exploreMenuPanel" aria-label="Explore" title="Explore">
                 <svg class="explore-menu-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -89,6 +98,10 @@
                     <img class="explore-menu-item-icon" src="/public/assets/icons/ui/passport.svg" alt="" width="16" height="16" aria-hidden="true">
                     <span class="explore-menu-item-label">Planet Passport</span>
                 </button>
+                <a id="exploreTriviaItem" class="explore-menu-item" role="menuitem" href="https://kessillion.com/?utm_source=star-wars-weather&amp;utm_content=explore" target="_blank" rel="noopener">
+                    <img class="explore-menu-item-icon" src="/public/assets/icons/ui/trivia.svg" alt="" width="16" height="16" aria-hidden="true">
+                    <span class="explore-menu-item-label">Play Today's Kessillion</span>
+                </a>
             </div>
         </aside>
 
@@ -109,6 +122,7 @@
                     </div>
                     <ul id="passportGrid" class="passport-grid"></ul>
                     <p id="passportHint" class="passport-hint">Stamps unlock when local weather matches a world.</p>
+                    <a id="passportTriviaLink" class="passport-trivia" href="https://kessillion.com/?utm_source=star-wars-weather&amp;utm_content=passport" target="_blank" rel="noopener">Know these worlds? Play today's Kessillion</a>
                 </div>
             </div>
         </aside>

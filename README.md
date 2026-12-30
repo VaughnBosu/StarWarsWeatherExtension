@@ -1,5 +1,5 @@
 # StarWarsWeather
-Open a new tab page display a star wars background based on the weather!
+Open a new tab to see a Star Wars background based on your weather!
 This extension is for Firefox and Chrome
 
 ## Background
@@ -21,7 +21,7 @@ The rules in `src/planets.js` are checked **in order**, and the first one that m
 | 1 | **Hoth** | Snow, or temps at or below 32°F |
 | 2 | **Kamino** | Rain, drizzle, or thunderstorms |
 | 3 | **Endor** | Fog or mist |
-| 4 | **Ahch-To** | Squalls |
+| 4 | **Ahch-To** | Squalls, or overcast skies by day at 40–64°F with wind below 35 mph |
 | 5 | **Bespin** | Wind at or above 35 mph |
 | 6 | **Geonosis** | Sand or dust storms |
 | 7 | **Scarif** | 70–85°F with clear skies or few clouds |
@@ -62,7 +62,7 @@ bun run test:backend      # backend/tests only
 ### Project layout
 - `manifest.json`, `_locales/` - extension manifest and the English, Spanish and Traditional Chinese strings
 - `public/` - pages, styles and artwork (new tab, settings, popup, onboarding, tour, FAQ)
-- `src/` - extension code; `src/planets.js` holds the planet rules and `src/app.js` the new-tab weather flow
+- `src/` - extension code; `src/planets.js` holds the planet rules, `src/weather.js` fetches and matches the weather, and `src/app.js` runs the new tab
 - `backend/` - the weather API (AWS Lambda); see [backend/README.md](backend/README.md)
 
 ### CI/CD

@@ -1,6 +1,6 @@
 {
   "name": "starwarsweather",
-  "version": "2.6.0",
+  "version": "3.0.0",
   "private": true,
   "description": "A new tab page that matches your local weather to a Star Wars planet. For Chrome and Firefox.",
   "scripts": {
@@ -20,7 +20,6 @@
   },
   "homepage": "https://github.com/vaughnbosu/StarWarsWeatherExtension#readme",
   "devDependencies": {
-    "happy-dom": "^14.12.0",
-    "webextension-polyfill": "^0.10.0"
+    "happy-dom": "^14.12.0"
   }
 }

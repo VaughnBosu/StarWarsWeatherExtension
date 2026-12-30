@@ -1,310 +1,323 @@
-import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { createSpy } from './testUtils.js';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { existsSync } from 'node:fs';
+import { createSpy, installStorageMock } from './testUtils.js';
+import { MODEROK_APP_KEY } from '../env.js';
+import { readTelemetryState, writeTelemetryState } from '../storage.js';
+import { recordTabOpen, resetTelemetryForTests } from '../telemetry.js';
 import { Moderok } from '../vendor/moderok.js';
 
-describe('background service worker', () => {
-  let installHandler = null;
-  let messageHandler = null;
-  let tabsCreateSpy;
-  let realChrome;
-  let initOptions = null;
-  const realInit = Moderok.init;
+globalThis.__SWW_SKIP_INIT__ = true;
 
-  afterAll(() => {
-    Moderok.init = realInit;
-    if (realChrome) {
-      globalThis.chrome = realChrome;
-    } else {
-      delete globalThis.chrome;
+const real = {
+  chrome: globalThis.chrome,
+  localStorage: globalThis.localStorage,
+  init: Moderok.init,
+  track: Moderok.track,
+  flush: Moderok.flush,
+  warn: console.warn,
+  error: console.error
+};
+
+let workersStarted = 0;
+let onInstalled;
+let onMessage;
+/** What chrome.storage.local holds; it outlives the worker. */
+let stored;
+
+/**
+ * A new query string gives a new module, so this is also what the browser does on a restart.
+ * Loaded with require because the listeners must be there as soon as the script has run: the
+ * browser drops the event that woke the worker if they are added later.
+ */
+function startWorker() {
+  workersStarted += 1;
+  onInstalled = undefined;
+  onMessage = undefined;
+  require(`../background.js?worker=${workersStarted}`);
+}
+
+/**
+ * chrome.runtime.sendMessage as a page sees it: unless the listener returns true, the channel
+ * closes with it and a later answer is lost.
+ */
+function send(message) {
+  return new Promise((resolve) => {
+    if (onMessage(message, {}, resolve) !== true) {
+      resolve(undefined);
     }
   });
+}
 
-  test('registers listeners on import', async () => {
-    realChrome = globalThis.chrome;
-    const addListenerSpy = createSpy((handler) => { installHandler = handler; });
-    const onMessageSpy = createSpy((handler) => { messageHandler = handler; });
-    tabsCreateSpy = createSpy();
-    Moderok.init = (options) => {
-      initOptions = options;
-      return realInit(options);
-    };
+beforeEach(() => {
+  stored = {};
+  globalThis.chrome = {
+    runtime: {
+      OnInstalledReason: { INSTALL: 'install' },
+      onInstalled: { addListener: (listener) => { onInstalled = listener; } },
+      onMessage: { addListener: (listener) => { onMessage = listener; } },
+      getURL: (path) => `chrome-extension://test/${path}`
+    },
+    tabs: { create: createSpy() },
+    history: { search: createSpy(async () => []) },
+    search: { query: createSpy(async () => {}) },
+    storage: {
+      local: {
+        get: async (key) => ({ [key]: stored[key] }),
+        set: async (values) => { Object.assign(stored, values); }
+      }
+    }
+  };
+  Moderok.init = createSpy();
+  Moderok.track = createSpy();
+  Moderok.flush = createSpy(async () => {});
+  startWorker();
+});
 
-    globalThis.chrome = {
-      runtime: {
-        OnInstalledReason: { INSTALL: 'install' },
-        onInstalled: { addListener: addListenerSpy },
-        onMessage: { addListener: onMessageSpy },
-        getURL: (path) => `chrome-extension://test/${path}`
-      },
-      tabs: { create: tabsCreateSpy },
-      history: {},
-      search: {}
-    };
+afterEach(() => {
+  Object.assign(Moderok, { init: real.init, track: real.track, flush: real.flush });
+  Object.assign(console, { warn: real.warn, error: real.error });
+  for (const name of ['chrome', 'localStorage']) {
+    if (real[name] === undefined) delete globalThis[name]; else globalThis[name] = real[name];
+  }
+});
 
-    await import('../background.js');
-
-    // trackErrors would spend the event quota on __error events
-    expect({ ...initOptions, appKey: undefined }).toEqual({
-      appKey: undefined,
+describe('starting up', () => {
+  test('starts analytics without the uncapped error events', () => {
+    expect(Moderok.init.calls).toEqual([[{
+      appKey: MODEROK_APP_KEY,
       trackUninstalls: true,
       trackErrors: false
-    });
-    expect(typeof initOptions.appKey).toBe('string');
-
-    // SDK registers its own onInstalled listener first, the extension's is second
-    expect(addListenerSpy.calls.length).toBe(2);
-    installHandler = addListenerSpy.calls[1][0];
-    expect(typeof installHandler).toBe('function');
-    expect(onMessageSpy.calls.length).toBe(1);
-    expect(typeof messageHandler).toBe('function');
+    }]]);
   });
 
-  test('opens onboarding on install', () => {
-    installHandler({ reason: 'install' });
-    expect(tabsCreateSpy.calls.length).toBe(1);
-    expect(tabsCreateSpy.calls[0][0].url).toBe('chrome-extension://test/public/onboarding.html');
+  test('still answers pages when analytics cannot start', async () => {
+    Moderok.init = () => { throw new Error('broken'); };
+    console.error = createSpy();
+    startWorker();
+    expect(await send({ type: 'search-query', text: 'weather' })).toEqual({ ok: true });
   });
 
-  test('ignores non-install reasons', () => {
-    installHandler({ reason: 'update' });
-    expect(tabsCreateSpy.calls.length).toBe(1);
+  test('opens the setup page on install', () => {
+    onInstalled({ reason: 'install' });
+    expect(chrome.tabs.create.calls).toEqual([[{ url: 'chrome-extension://test/public/onboarding.html' }]]);
+    expect(existsSync(new URL('../../public/onboarding.html', import.meta.url))).toBe(true);
   });
 
-  test('handles history-search message', async () => {
-    const mockResults = [
-      { url: 'https://example.com', title: 'Example', visitCount: 5 }
-    ];
-    globalThis.chrome.history.search = createSpy(() => Promise.resolve(mockResults));
-
-    const sendResponse = createSpy();
-    const keepOpen = messageHandler({ type: 'history-search', query: 'ex' }, {}, sendResponse);
-    expect(keepOpen).toBe(true);
-
-    await new Promise((r) => setTimeout(r, 10));
-
-    expect(globalThis.chrome.history.search.calls.length).toBe(1);
-    expect(globalThis.chrome.history.search.calls[0][0]).toEqual({ text: 'ex', maxResults: 10, startTime: 0 });
-    expect(sendResponse.calls.length).toBe(1);
-    expect(sendResponse.calls[0][0]).toEqual(mockResults);
+  test.each(['update', 'chrome_update'])('opens nothing on %s', (reason) => {
+    onInstalled({ reason });
+    expect(chrome.tabs.create.calls).toEqual([]);
   });
+});
 
-  test('handles history-search failure gracefully', async () => {
-    globalThis.chrome.history.search = createSpy(() => Promise.reject(new Error('fail')));
+test.each([
+  ['a wake-up call', { type: 'wake' }],
+  ['a message with no type', {}],
+  ['an empty message', null]
+])('leaves %s unanswered', (_label, message) => {
+  const answer = createSpy();
+  // returning true would keep the page waiting for an answer that never comes
+  expect(onMessage(message, {}, answer)).toBeUndefined();
+  expect(answer.calls).toEqual([]);
+});
 
-    const sendResponse = createSpy();
-    messageHandler({ type: 'history-search', query: 'fail' }, {}, sendResponse);
-
-    await new Promise((r) => setTimeout(r, 10));
-    expect(sendResponse.calls.length).toBe(1);
-    expect(sendResponse.calls[0][0]).toEqual([]);
-  });
-
-  test('handles search-query message, defaulting to the current tab', async () => {
-    globalThis.chrome.search.query = createSpy(() => Promise.resolve());
-
-    const sendResponse = createSpy();
-    expect(messageHandler({ type: 'search-query', text: 'weather', disposition: 'NEW_TAB' }, {}, sendResponse)).toBe(true);
-    messageHandler({ type: 'search-query', text: 'wind' }, {}, sendResponse);
-    await new Promise((r) => setTimeout(r, 0));
-
-    expect(globalThis.chrome.search.query.calls).toEqual([
-      [{ text: 'weather', disposition: 'NEW_TAB' }],
-      [{ text: 'wind', disposition: 'CURRENT_TAB' }]
-    ]);
-    expect(sendResponse.calls).toEqual([[{ ok: true }], [{ ok: true }]]);
+describe('history-search', () => {
+  test('answers with matches from the whole history, not just the last day', async () => {
+    const matches = [{ url: 'https://example.com', title: 'Example', visitCount: 5 }];
+    chrome.history.search = createSpy(async () => matches);
+    expect(await send({ type: 'history-search', query: 'ex' })).toEqual(matches);
+    // the browser only looks back 24 hours without a startTime
+    expect(chrome.history.search.calls).toEqual([[{ text: 'ex', maxResults: 10, startTime: 0 }]]);
   });
 
   test.each([
-    ['rejects', () => Promise.reject(new Error('No default search provider'))],
-    ['throws', () => { throw new Error('Invalid disposition'); }]
-  ])('reports a search the browser %s so the page can fall back', async (_label, query) => {
-    globalThis.chrome.search.query = createSpy(query);
-    const sendResponse = createSpy();
-    messageHandler({ type: 'search-query', text: 'weather' }, {}, sendResponse);
-    await new Promise((r) => setTimeout(r, 0));
-    expect(sendResponse.calls).toEqual([[{ ok: false }]]);
+    ['the permission was never given', undefined],
+    ['the lookup rejects', { search: () => Promise.reject(new Error('fail')) }],
+    // as in a worker still running after the permission was given back
+    ['the lookup throws', { search: () => { throw new Error("'history.search' is not available in this context."); } }]
+  ])('answers with nothing when %s', async (_label, history) => {
+    chrome.history = history;
+    expect(await send({ type: 'history-search', query: 'ex' })).toEqual([]);
+  });
+});
+
+describe('search-query', () => {
+  test.each([
+    ['where the page asked', { disposition: 'NEW_TAB' }, 'NEW_TAB'],
+    ['in the current tab by default', {}, 'CURRENT_TAB']
+  ])('searches %s', async (_label, fields, disposition) => {
+    expect(await send({ type: 'search-query', text: 'weather', ...fields })).toEqual({ ok: true });
+    expect(chrome.search.query.calls).toEqual([[{ text: 'weather', disposition }]]);
   });
 
-  test('handles history-search when chrome.history is unavailable', () => {
-    const savedHistory = globalThis.chrome.history;
-    delete globalThis.chrome.history;
+  test.each([
+    ['has no search API', undefined],
+    ['rejects', { query: () => Promise.reject(new Error('No default search provider')) }],
+    ['throws', { query: () => { throw new Error('Invalid disposition'); } }]
+  ])('reports a search the browser %s, so the page can fall back', async (_label, search) => {
+    chrome.search = search;
+    expect(await send({ type: 'search-query', text: 'weather' })).toEqual({ ok: false });
+  });
+});
 
-    const sendResponse = createSpy();
-    const keepOpen = messageHandler({ type: 'history-search', query: 'test' }, {}, sendResponse);
-    expect(keepOpen).toBe(true);
-    expect(sendResponse.calls.length).toBe(1);
-    expect(sendResponse.calls[0][0]).toEqual([]);
-
-    globalThis.chrome.history = savedHistory;
+describe('track-event', () => {
+  test.each([
+    ['without a key', undefined],
+    ['with a key', 'u:d:0']
+  ])('an event %s is answered only once it has been sent', async (_label, key) => {
+    const order = [];
+    Moderok.track = (...args) => { order.push(args); };
+    Moderok.flush = async () => {
+      await new Promise((resolve) => { setTimeout(resolve, 0); });
+      order.push('sent');
+    };
+    const properties = { surface: 'popup' };
+    const answer = await send({ type: 'track-event', name: 'tour_opened', properties, key });
+    order.push(answer);
+    expect(order).toEqual([['tour_opened', properties], 'sent', { ok: true }]);
   });
 
-  test('handles search-query when chrome.search is unavailable', () => {
-    const savedSearch = globalThis.chrome.search;
-    delete globalThis.chrome.search;
-
-    const sendResponse = createSpy();
-    messageHandler({ type: 'search-query', text: 'weather', disposition: 'CURRENT_TAB' }, {}, sendResponse);
-
-    expect(sendResponse.calls.length).toBe(1);
-    expect(sendResponse.calls[0][0]).toEqual({ ok: false });
-
-    globalThis.chrome.search = savedSearch;
+  test('is with the SDK before the listener returns, as pages assume when the reply is lost', () => {
+    send({ type: 'track-event', name: 'tour_viewed' });
+    expect(Moderok.track.calls).toEqual([['tour_viewed', undefined]]);
   });
 
-  describe('track-event', () => {
-    const realTrack = Moderok.track;
-    const realFlush = Moderok.flush;
-
-    afterEach(() => {
-      Moderok.track = realTrack;
-      Moderok.flush = realFlush;
-    });
-
-    test('tracks at once, then replies when the flush has settled', async () => {
-      let finishFlush;
-      const order = [];
-      Moderok.track = createSpy(() => { order.push('track'); });
-      Moderok.flush = () => {
-        order.push('flush');
-        return new Promise((resolve) => { finishFlush = resolve; });
-      };
-
-      const sendResponse = createSpy();
-      const properties = { surface: 'popup' };
-      expect(messageHandler({ type: 'track-event', name: 'tour_opened', properties }, {}, sendResponse)).toBe(true);
-      expect(Moderok.track.calls).toEqual([['tour_opened', properties]]);
-      expect(order).toEqual(['track', 'flush']);
-
-      await new Promise((r) => setTimeout(r, 0));
-      expect(sendResponse.calls).toEqual([]);
-
-      finishFlush();
-      await new Promise((r) => setTimeout(r, 0));
-      expect(sendResponse.calls).toEqual([[{ ok: true }]]);
-    });
-
-    test.each([
-      ['rejects', () => Promise.reject(new Error('offline'))],
-      ['throws', () => { throw new Error('offline'); }]
-    ])('still accepts the event when the flush %s, as the SDK retries it', async (_label, flush) => {
-      Moderok.track = createSpy();
-      Moderok.flush = flush;
-      const realWarn = console.warn;
-      console.warn = () => {};
-      const sendResponse = createSpy();
-      try {
-        // properties are optional
-        expect(messageHandler({ type: 'track-event', name: 'tour_viewed' }, {}, sendResponse)).toBe(true);
-        await new Promise((r) => setTimeout(r, 0));
-      } finally {
-        console.warn = realWarn;
-      }
-      expect(Moderok.track.calls).toEqual([['tour_viewed', undefined]]);
-      expect(sendResponse.calls).toEqual([[{ ok: true }]]);
-    });
-
-    test('refuses the event when the SDK throws, so the page can send it', () => {
-      Moderok.track = () => { throw new Error('broken'); };
-      Moderok.flush = createSpy();
-      const sendResponse = createSpy();
-      messageHandler({ type: 'track-event', name: 'tour_opened' }, {}, sendResponse);
-      expect(sendResponse.calls).toEqual([[{ ok: false }]]);
-      expect(Moderok.flush.calls).toEqual([]);
-    });
-
-    test.each([
-      ['no name', {}],
-      ['an empty name', { name: '' }],
-      ['a name that is not a string', { name: 7 }],
-      ['a name reserved for the SDK', { name: '__install' }],
-      ['array properties', { name: 'tour_opened', properties: ['x'] }],
-      ['null properties', { name: 'tour_opened', properties: null }],
-      ['string properties', { name: 'tour_opened', properties: 'x' }]
-    ])('refuses %s', (_label, fields) => {
-      Moderok.track = createSpy();
-      const sendResponse = createSpy();
-      messageHandler({ type: 'track-event', ...fields }, {}, sendResponse);
-      expect(sendResponse.calls).toEqual([[{ ok: false }]]);
-      expect(Moderok.track.calls).toEqual([]);
-    });
+  test.each([
+    ['rejects', () => Promise.reject(new Error('offline'))],
+    ['throws', () => { throw new Error('offline'); }]
+  ])('is still accepted when the flush %s, as the SDK retries it', async (_label, flush) => {
+    Moderok.flush = flush;
+    console.warn = createSpy();
+    expect(await send({ type: 'track-event', name: 'tour_viewed' })).toEqual({ ok: true });
+    expect(Moderok.track.calls).toHaveLength(1);
   });
 
-  describe('track-event with a key', () => {
-    const realTrack = Moderok.track;
-    const realFlush = Moderok.flush;
-    const DELIVERED_KEY = 'sww.deliveredRollups';
-    let store;
-
-    beforeEach(() => {
-      store = {};
-      Moderok.track = createSpy();
-      Moderok.flush = () => Promise.resolve();
-      globalThis.chrome.storage = {
-        local: {
-          get: async (key) => ({ [key]: store[key] }),
-          set: async (values) => { Object.assign(store, values); }
-        }
-      };
-    });
-
-    afterEach(() => {
-      Moderok.track = realTrack;
-      Moderok.flush = realFlush;
-      delete globalThis.chrome.storage;
-    });
-
-    function deliver(key, tabs = 1) {
-      return new Promise((resolve) => {
-        const message = { type: 'track-event', name: 'daily_activity', properties: { tabs }, key };
-        expect(messageHandler(message, {}, resolve)).toBe(true);
-      });
-    }
-
-    test('tracks each key once and confirms every copy', async () => {
-      // the first two overlap, as from two pages at once
-      expect(await Promise.all([deliver('u:d:0'), deliver('u:d:0')])).toEqual([{ ok: true }, { ok: true }]);
-      expect(await deliver('u:d:0')).toEqual({ ok: true });
-      expect(await deliver('u:d:1', 2)).toEqual({ ok: true });
-      expect(Moderok.track.calls).toEqual([['daily_activity', { tabs: 1 }], ['daily_activity', { tabs: 2 }]]);
-    });
-
-    test('remembers keys across worker restarts, but not without limit', async () => {
-      store[DELIVERED_KEY] = Array.from({ length: 50 }, (_, i) => `old:${i}`);
-      await deliver('old:49');
-      expect(Moderok.track.calls).toEqual([]);
-      await deliver('new');
-      expect(store[DELIVERED_KEY]).toHaveLength(50);
-      expect(store[DELIVERED_KEY].at(-1)).toBe('new');
-    });
-
-    test('refuses an event the SDK throws on, so it is kept, and still takes the next', async () => {
-      const working = Moderok.track;
-      Moderok.track = () => { throw new Error('broken'); };
-      expect(await deliver('u:d:0')).toEqual({ ok: false });
-      Moderok.track = working;
-      expect(await deliver('u:d:0')).toEqual({ ok: true });
-      expect(working.calls).toHaveLength(1);
-    });
-
-    test('still sends when extension storage fails', async () => {
-      const fail = async () => { throw new Error('storage'); };
-      globalThis.chrome.storage.local = { get: fail, set: fail };
-      const realWarn = console.warn;
-      console.warn = () => {};
-      try {
-        expect(await deliver('u:d:0')).toEqual({ ok: true });
-      } finally {
-        console.warn = realWarn;
-      }
-      expect(Moderok.track.calls).toHaveLength(1);
-    });
+  test('is refused when the SDK throws, so the page can send it', async () => {
+    Moderok.track = () => { throw new Error('broken'); };
+    expect(await send({ type: 'track-event', name: 'tour_opened' })).toEqual({ ok: false });
   });
 
-  test('ignores messages with no type or an unknown one', () => {
-    const sendResponse = createSpy();
-    expect(messageHandler({}, {}, sendResponse)).toBeUndefined();
-    expect(messageHandler(null, {}, sendResponse)).toBeUndefined();
-    expect(messageHandler({ type: 'something-else' }, {}, sendResponse)).toBeUndefined();
-    expect(sendResponse.calls.length).toBe(0);
+  test.each([
+    ['no name', {}],
+    ['an empty name', { name: '' }],
+    ['a name that is not a string', { name: 7 }],
+    ['a name reserved for the SDK', { name: '__install' }],
+    ['array properties', { name: 'tour_opened', properties: ['x'] }],
+    ['null properties', { name: 'tour_opened', properties: null }],
+    ['string properties', { name: 'tour_opened', properties: 'x' }]
+  ])('is refused with %s', async (_label, fields) => {
+    expect(await send({ type: 'track-event', ...fields })).toEqual({ ok: false });
+    expect(Moderok.track.calls).toEqual([]);
+  });
+});
+
+describe('track-event with a key', () => {
+  const deliver = (key, tabs = 1) => send({ type: 'track-event', name: 'daily_activity', properties: { tabs }, key });
+
+  test('is tracked once however often it is sent, and every copy is confirmed', async () => {
+    // the first two overlap, as from two pages at once
+    expect(await Promise.all([deliver('u:d:0'), deliver('u:d:0')])).toEqual([{ ok: true }, { ok: true }]);
+    expect(await deliver('u:d:0')).toEqual({ ok: true });
+    expect(await deliver('u:d:1', 2)).toEqual({ ok: true });
+    expect(Moderok.track.calls).toEqual([['daily_activity', { tabs: 1 }], ['daily_activity', { tabs: 2 }]]);
+  });
+
+  test('is still known after the worker restarts', async () => {
+    await Promise.all([deliver('u:d:0'), deliver('u:d:1')]);
+    startWorker();
+    expect(await Promise.all([deliver('u:d:0'), deliver('u:d:1')])).toEqual([{ ok: true }, { ok: true }]);
+    expect(Moderok.track.calls).toHaveLength(2);
+  });
+
+  test('is still known after the update from 2.6, which kept its keys here', async () => {
+    stored['sww.deliveredRollups'] = ['u:d:0'];
+    expect(await deliver('u:d:0')).toEqual({ ok: true });
+    expect(Moderok.track.calls).toEqual([]);
+  });
+
+  test('is forgotten in the end, oldest first, so storage does not grow forever', async () => {
+    const keys = Array.from({ length: 60 }, (_, index) => `u:d:${index}`);
+    for (const key of keys) await deliver(key);
+    expect(Object.values(stored).flat().length).toBeLessThanOrEqual(50);
+
+    // a page can be holding this many it has not heard back about
+    for (const key of keys.slice(-10)) await deliver(key);
+    expect(Moderok.track.calls).toHaveLength(60);
+  });
+
+  test('is refused and not remembered when the SDK throws, and the next still gets through', async () => {
+    const { track } = Moderok;
+    Moderok.track = () => { throw new Error('broken'); };
+    expect(await deliver('u:d:0')).toEqual({ ok: false });
+    Moderok.track = track;
+    expect(await deliver('u:d:0')).toEqual({ ok: true });
+    expect(track.calls).toHaveLength(1);
+  });
+
+  test.each(['get', 'set'])('is still sent when extension storage fails to %s', async (method) => {
+    chrome.storage.local[method] = async () => { throw new Error('storage'); };
+    console.warn = createSpy();
+    expect(await deliver('u:d:0')).toEqual({ ok: true });
+    expect(Moderok.track.calls).toHaveLength(1);
+  });
+});
+
+// The page tests answer these messages themselves, so only here would a renamed field show up.
+describe('with the real pages on the other end', () => {
+  let answers;
+  let search;
+
+  beforeEach(async () => {
+    search = await import('../search.js');
+    installStorageMock();
+    resetTelemetryForTests();
+    answers = [];
+    chrome.runtime.sendMessage = (message) => {
+      const answer = send(message);
+      answers.push(answer);
+      return answer;
+    };
+  });
+
+  afterEach(() => {
+    resetTelemetryForTests();
+  });
+
+  test('a search typed on the new tab reaches the browser and is counted', async () => {
+    search.handleSearchSubmit(null, { searchInput: { value: 'tatooine' } });
+    expect(await Promise.all(answers)).toEqual([{ ok: true }, { ok: true }]);
+    expect(chrome.search.query.calls).toEqual([[{ text: 'tatooine', disposition: 'CURRENT_TAB' }]]);
+    expect(Moderok.track.calls).toEqual([['search_performed', { kind: 'query' }]]);
+  });
+
+  test('history suggestions come back to the search box', async () => {
+    chrome.history.search = createSpy(async ({ text }) => [{ url: `https://${text}.test/`, title: 'Found', visitCount: 3 }]);
+    expect(await search.fetchHistorySuggestions('hoth')).toEqual([
+      { url: 'https://hoth.test/', title: 'Found', visitCount: 3 }
+    ]);
+  });
+
+  test("yesterday's activity is counted once though the page closed and the worker restarted", async () => {
+    // user-2 is in the sample that reports daily activity
+    writeTelemetryState({ id: 'user-2', date: '2020-01-01', tabs: 3 });
+    const { sendMessage } = chrome.runtime;
+    chrome.runtime.sendMessage = (message) => {
+      sendMessage(message);
+      return new Promise(() => {});
+    };
+    recordTabOpen();
+    await Promise.all(answers);
+    expect(Moderok.track.calls).toEqual([['daily_activity', expect.objectContaining({ date: '2020-01-01', tabs: 3 })]]);
+
+    // the next tab knows only what the closed one left in storage
+    const record = readTelemetryState();
+    expect(record.outbox).toHaveLength(1);
+    resetTelemetryForTests();
+    writeTelemetryState(record);
+    startWorker();
+    chrome.runtime.sendMessage = sendMessage;
+    recordTabOpen();
+    await Promise.all(answers);
+    expect(Moderok.track.calls).toHaveLength(1);
+    expect(readTelemetryState().outbox).toEqual([]);
   });
 });

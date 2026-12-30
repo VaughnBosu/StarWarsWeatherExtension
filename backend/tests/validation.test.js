@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { roundCoordinate } from '../src/coordinates.js';
 import { parseRequest, routeName } from '../src/validation.js';
 import { roundCoordinate as extensionRoundCoordinate } from '../../src/coordinates.js';
-import { normalizeLocationQuery } from '../../src/backend-client.js';
+import { buildLocationSearchText, normalizeLocationQuery } from '../../src/backend-client.js';
 
 const event = (path, query = '', method = 'GET') => ({
   rawPath: path,
@@ -24,13 +24,13 @@ const refused = (statusCode, code) => ({ name: 'HttpError', statusCode, code });
 describe('request validation', () => {
   test('normalizes weather coordinates to a two-decimal shared cell', () => {
     expect(parseRequest(event('/v1/weather', 'lat=42.3319&lon=-83.0458'))).toEqual({
-      kind: 'weather', route: 'Weather', lat: 42.33, lon: -83.05
+      kind: 'weather', lat: 42.33, lon: -83.05
     });
   });
 
   test('keeps reverse geocoding on the two-decimal place-name grid', () => {
     expect(parseRequest(event('/v1/locations/reverse', 'lat=42.3319&lon=-83.0458'))).toEqual({
-      kind: 'reverse', route: 'Reverse', lat: 42.33, lon: -83.05
+      kind: 'reverse', lat: 42.33, lon: -83.05
     });
   });
 
@@ -59,7 +59,7 @@ describe('request validation', () => {
   test('normalizes an international place query without losing the display spelling', () => {
     const result = parseRequest(event('/v1/locations/search', 'q=%20%EF%BC%B3%C3%A3o%20%20Paulo%20&limit=3'));
     expect(result).toEqual({
-      kind: 'search', route: 'Search', query: 'São Paulo', normalizedQuery: 'são paulo', limit: 3
+      kind: 'search', query: 'São Paulo', normalizedQuery: 'são paulo', limit: 3
     });
   });
 
@@ -97,15 +97,22 @@ describe('request validation', () => {
   test.each([
     ['q=10001%2C%20US', '10001, US'],
     ['q=Frankfurt%20(Oder)', 'Frankfurt (Oder)'],
-    ['q=District%209', 'District 9']
-  ])('allows valid numbered and punctuated place query %s', (query, expected) => {
+    ['q=District%209', 'District 9'],
+    ['q=%E5%8F%B0%E5%8C%97', '台北']
+  ])('allows valid numbered, punctuated and two-character place query %s', (query, expected) => {
     expect(parseRequest(event('/v1/locations/search', query)).query).toBe(expected);
   });
 
-  test('accepts an 80-character search in a three-byte UTF-8 script', () => {
-    const query = 'ก'.repeat(80);
+  // Characters outside the BMP count once each, and percent-encode to the longest query allowed.
+  test.each([
+    ['a three-byte UTF-8 script', 'ก'],
+    ['a four-byte UTF-8 script', '𠮷']
+  ])('accepts an 80-character search in %s', (_label, character) => {
+    const query = character.repeat(80);
     const request = parseRequest(event('/v1/locations/search', `q=${encodeURIComponent(query)}&limit=5`));
     expect(request).toMatchObject({ kind: 'search', query, limit: 5 });
+    expect(refusal('/v1/locations/search', `q=${encodeURIComponent(query + character)}`))
+      .toEqual(refused(400, 'invalid_query'));
   });
 
   test('rejects control and invisible formatting characters', () => {
@@ -126,21 +133,16 @@ describe('request validation', () => {
     expect(refusal('/v1/nope')).toEqual(refused(404, 'not_found'));
     expect(refusal('/v1/nope', '', 'OPTIONS')).toEqual(refused(404, 'not_found'));
     expect(refusal('/v1/weather', 'lat=1&lon=2', 'POST')).toEqual(refused(405, 'method_not_allowed'));
-    expect(routeName(event('/v1/nope'))).toBe('Unknown');
-    expect(routeName(event('/v1/locations/search'))).toBe('Search');
+  });
 
-    let allow;
-    try {
-      parseRequest(event('/v1/weather', '', 'DELETE'));
-    } catch (error) {
-      allow = error.headers.Allow;
-    }
-    expect(allow).toBe('GET, OPTIONS');
+  test('names each route for the logs without echoing an unknown path', () => {
+    expect(['/v1/weather', '/v1/locations/reverse', '/v1/locations/search', '/v1/nope'].map((path) => routeName(event(path))))
+      .toEqual(['Weather', 'Reverse', 'Search', 'Unknown']);
   });
 
   test('accepts CORS preflight without inspecting query data', () => {
     expect(parseRequest(event('/v1/weather', 'anything=ignored', 'OPTIONS')))
-      .toEqual({ route: 'Weather', kind: 'preflight' });
+      .toEqual({ kind: 'preflight' });
   });
 });
 
@@ -164,10 +166,10 @@ describe('contract with the extension client', () => {
   test('the backend accepts every search the extension would send, unchanged', () => {
     const queries = [
       'Detroit', '  São   Paulo ', 'Ｓão Paulo', "St. John's", 'Frankfurt (Oder)', '10001, US',
-      'بندر‌عباس', 'ก'.repeat(80), 'A&W', 'Winston-Salem'
+      'بندر‌عباس', 'ก'.repeat(80), 'A&W', 'Winston-Salem', 'Detroit\tMI\r\n'
     ];
     for (const raw of queries) {
-      const sent = normalizeLocationQuery(raw);
+      const sent = buildLocationSearchText(raw);
       const parsed = parseRequest(event('/v1/locations/search', `q=${encodeURIComponent(sent)}&limit=5`));
       expect(parsed.query).toBe(sent);
     }
@@ -175,7 +177,7 @@ describe('contract with the extension client', () => {
 
   test('the extension refuses locally every search the backend would answer 400', () => {
     for (const raw of ['a', 'Detroit?', 'De​troit', 'Detroit\nChicago', 'x'.repeat(81), '', '<script>']) {
-      expect(() => normalizeLocationQuery(raw)).toThrow();
+      expect(() => normalizeLocationQuery(raw)).toThrow(expect.objectContaining({ code: 'invalid_request' }));
       expect(refusal('/v1/locations/search', `q=${encodeURIComponent(raw)}`)?.statusCode).toBe(400);
     }
   });

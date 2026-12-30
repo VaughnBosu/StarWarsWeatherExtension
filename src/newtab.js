@@ -1,132 +1,32 @@
 import {
+  getPinnedLinks,
   getPreferredLanguage,
   getShowSearchBar,
   getShowShortcuts,
   getShowExtrasInHyperspace,
   getShowGoogleApps,
+  getShowHyperspace,
   STORAGE_KEYS
 } from './storage.js';
 import { loadLocalization } from './i18n.js';
-import {
-  FAVICON_SIZE,
-  MAX_SHORTCUTS,
-  SHORTCUT_GAP,
-  SHORTCUT_ROW_MAX_WIDTH,
-  SHORTCUT_TILE_WIDTH
-} from './config.js';
-import { trackBeforeLeaving, wakeWorker } from './telemetry.js';
+import { linkKey } from './links.js';
+import { getTopSites, renderShortcuts } from './shortcuts.js';
 import { applyGoogleAppsVisibility, initGoogleApps } from './googleApps.js';
+import { applyKessillionText, applyKessillionVisibility, initKessillion } from './kessillion.js';
+import { hasOptionalPermissions } from './permissions.js';
+import { recordHistorySuggestions } from './telemetry.js';
 
 const SHOULD_INIT = !(typeof globalThis !== 'undefined' && globalThis.__SWW_SKIP_INIT__ === true);
 
-export function getFaviconUrl(siteUrl, size = FAVICON_SIZE) {
-  try {
-    const { hostname } = new URL(siteUrl);
-    return `https://www.google.com/s2/favicons?sz=${size}&domain_url=${encodeURIComponent(hostname)}`;
-  } catch {
-    return '';
-  }
+/** The user's own links first, then the most visited sites not already among them. */
+export function mergeShortcuts(pinned, topSites) {
+  const pinnedKeys = new Set(pinned.map(({ url }) => linkKey(url)));
+  return [...pinned.map((link) => ({ ...link, pinned: true })), ...topSites.filter(({ url }) => !pinnedKeys.has(linkKey(url)))];
 }
 
-export function getShortcutLabel(site) {
-  if (site.title && site.title.trim()) {
-    const label = site.title.trim();
-    return label.length > 12 ? label.slice(0, 12) : label;
-  }
-
-  try {
-    const { hostname } = new URL(site.url);
-    return hostname.replace(/^www\./, '');
-  } catch {
-    return site.url || '';
-  }
-}
-
-export function getInitial(site) {
-  if (site.title && site.title.trim()) {
-    return site.title.trim()[0].toUpperCase();
-  }
-
-  try {
-    const { hostname } = new URL(site.url);
-    const name = hostname.replace(/^www\./, '');
-    return name[0] ? name[0].toUpperCase() : '?';
-  } catch {
-    return '?';
-  }
-}
-
-function getVisibleShortcutCount(container) {
-  if (!container) {
-    return MAX_SHORTCUTS;
-  }
-
-  const measuredWidth = [
-    container.getBoundingClientRect?.().width,
-    container.clientWidth,
-    container.parentElement?.getBoundingClientRect?.().width,
-    container.parentElement?.clientWidth,
-  ].find((value) => Number.isFinite(value) && value > 0);
-
-  const availableWidth = Math.min(measuredWidth ?? SHORTCUT_ROW_MAX_WIDTH, SHORTCUT_ROW_MAX_WIDTH);
-  const count = Math.floor((availableWidth + SHORTCUT_GAP) / (SHORTCUT_TILE_WIDTH + SHORTCUT_GAP));
-  return Math.max(0, Math.min(MAX_SHORTCUTS, count));
-}
-
-export function renderShortcuts(sites, container) {
-  if (!container || !Array.isArray(sites)) {
-    return;
-  }
-
-  container.innerHTML = '';
-  const limited = sites.slice(0, getVisibleShortcutCount(container));
-
-  for (const [index, site] of limited.entries()) {
-    if (!site.url) continue;
-
-    const tile = document.createElement('a');
-    tile.href = site.url;
-    tile.className = 'shortcut-tile';
-    tile.title = site.title || site.url;
-
-    const iconWrapper = document.createElement('div');
-    iconWrapper.className = 'shortcut-icon';
-
-    // letter tile when there is no favicon, or it fails to load
-    const appendInitial = () => {
-      const initial = document.createElement('span');
-      initial.className = 'shortcut-initial';
-      initial.textContent = getInitial(site);
-      iconWrapper.appendChild(initial);
-    };
-
-    const faviconUrl = getFaviconUrl(site.url);
-    if (faviconUrl) {
-      const img = document.createElement('img');
-      img.src = faviconUrl;
-      img.alt = '';
-      img.loading = 'lazy';
-      img.addEventListener('error', () => {
-        img.remove();
-        appendInitial();
-      });
-      iconWrapper.appendChild(img);
-    } else {
-      appendInitial();
-    }
-
-    const label = document.createElement('span');
-    label.className = 'shortcut-label';
-    label.textContent = getShortcutLabel(site);
-
-    // hovering, tabbing to or touching a tile comes just before opening it
-    tile.addEventListener('pointerenter', wakeWorker);
-    tile.addEventListener('focus', wakeWorker);
-    tile.addEventListener('click', () => trackBeforeLeaving('shortcut_clicked', { slot: index + 1 }));
-    tile.appendChild(iconWrapper);
-    tile.appendChild(label);
-    container.appendChild(tile);
-  }
+/** Pinned links show without the most visited sites toggle, which is only about top sites. */
+function areShortcutsVisible() {
+  return getShowShortcuts() || getPinnedLinks().length > 0;
 }
 
 export function applySearchPlaceholder(input, localization) {
@@ -140,17 +40,19 @@ export function applySearchPlaceholder(input, localization) {
   }
 }
 
-// Launcher and Explore menu are fixed-position siblings of .newtab-extras, so they need
+// The launcher, Kessillion button and Explore menu are fixed-position siblings of .newtab-extras, so they need
 // naming or they stay painted over hyperspace. `hidden` is taken by visibility settings.
 function getHyperspaceTargets(newtabExtras) {
   return [
     newtabExtras,
     document.getElementById('googleAppsLauncher'),
+    document.getElementById('kessillion'),
     document.getElementById('exploreMenu')
   ].filter(Boolean);
 }
 
-export function applyHyperspaceHidden(newtabExtras, background) {
+/** `onReveal` runs once the extras are displayed again, for anything that has to be measured. */
+export function applyHyperspaceHidden(newtabExtras, background, onReveal = () => {}) {
   const targets = getHyperspaceTargets(newtabExtras);
   if (targets.length === 0) {
     return;
@@ -160,7 +62,8 @@ export function applyHyperspaceHidden(newtabExtras, background) {
     targets.forEach((target) => target.classList.toggle('hyperspace-hidden', hidden));
   };
 
-  if (getShowExtrasInHyperspace()) {
+  // with the animation off there is nothing for them to cover
+  if (getShowExtrasInHyperspace() || !getShowHyperspace()) {
     setHidden(false);
     return;
   }
@@ -172,6 +75,7 @@ export function applyHyperspaceHidden(newtabExtras, background) {
       if (!background.classList.contains('hyperspace')) {
         setHidden(false);
         observer.disconnect();
+        onReveal();
       }
     });
 
@@ -193,26 +97,13 @@ export function applyVisibility({ searchForm, shortcutsGrid, newtabExtras, showS
   }
 }
 
-async function getTopSites() {
-  try {
-    const api = (typeof browser !== 'undefined' && browser.topSites)
-      || (typeof chrome !== 'undefined' && chrome.topSites);
-    if (api) {
-      return await api.get();
-    }
-  } catch (error) {
-    console.warn('[StarWarsWeather] topSites unavailable', error);
-  }
-  return [];
-}
-
 if (SHOULD_INIT) {
   (async function initNewtab() {
     const preferredLanguage = getPreferredLanguage();
     const localization = await loadLocalization(preferredLanguage);
 
     const showSearch = getShowSearchBar();
-    const showShortcuts = getShowShortcuts();
+    const showShortcuts = areShortcutsVisible();
 
     const searchForm = document.getElementById('searchForm');
     const searchInput = document.getElementById('searchInput');
@@ -222,8 +113,12 @@ if (SHOULD_INIT) {
     const background = document.getElementById('background');
     const googleAppsLauncher = document.getElementById('googleAppsLauncher');
 
+    const kessillion = document.getElementById('kessillion');
+
     applyVisibility({ searchForm, shortcutsGrid, newtabExtras, showSearch, showShortcuts });
-    applyHyperspaceHidden(newtabExtras, background);
+    initKessillion(kessillion, localization);
+    hasOptionalPermissions(['history']).then(recordHistorySuggestions);
+    applyHyperspaceHidden(newtabExtras, background, renderRevealedShortcuts);
     applySearchPlaceholder(searchInput, localization);
 
     let googleAppsController = initGoogleApps({
@@ -231,14 +126,30 @@ if (SHOULD_INIT) {
       localization
     });
 
-    let shortcutSites = [];
+    let topSites = [];
+    let topSitesLoaded = false;
 
     function renderCurrentShortcuts() {
       if (!shortcutsGrid) {
         return;
       }
 
-      renderShortcuts(shortcutSites, shortcutsGrid);
+      renderShortcuts(mergeShortcuts(getPinnedLinks(), getShowShortcuts() ? topSites : []), shortcutsGrid);
+    }
+
+    // A row drawn while hidden has no width to fit, so it may hold more tiles than the window.
+    function renderRevealedShortcuts() {
+      if (areShortcutsVisible()) {
+        renderCurrentShortcuts();
+      }
+    }
+
+    async function refreshShortcuts() {
+      if (getShowShortcuts() && !topSitesLoaded) {
+        topSites = await getTopSites();
+        topSitesLoaded = true;
+      }
+      renderCurrentShortcuts();
     }
 
     let resizeTimer = null;
@@ -254,44 +165,51 @@ if (SHOULD_INIT) {
     }
 
     if (showShortcuts) {
-      shortcutSites = await getTopSites();
-      renderCurrentShortcuts();
+      await refreshShortcuts();
     }
 
-    let shortcutsLoaded = showShortcuts;
-
     window.addEventListener('resize', () => {
-      if (getShowShortcuts()) {
+      if (areShortcutsVisible()) {
         scheduleShortcutsRender();
       }
     });
 
     window.addEventListener('storage', async (event) => {
-      if (event.key === STORAGE_KEYS.showSearchBar || event.key === STORAGE_KEYS.showShortcuts) {
-        const updatedShowSearch = getShowSearchBar();
-        const updatedShowShortcuts = getShowShortcuts();
-        applyVisibility({ searchForm, shortcutsGrid, newtabExtras, showSearch: updatedShowSearch, showShortcuts: updatedShowShortcuts });
+      if (event.key === STORAGE_KEYS.showSearchBar
+        || event.key === STORAGE_KEYS.showShortcuts
+        || event.key === STORAGE_KEYS.pinnedLinks) {
+        const updatedShowShortcuts = areShortcutsVisible();
+        applyVisibility({
+          searchForm,
+          shortcutsGrid,
+          newtabExtras,
+          showSearch: getShowSearchBar(),
+          showShortcuts: updatedShowShortcuts
+        });
 
-        if (updatedShowShortcuts && !shortcutsLoaded) {
-          shortcutSites = await getTopSites();
-          renderCurrentShortcuts();
-          shortcutsLoaded = true;
-        } else if (updatedShowShortcuts) {
-          renderCurrentShortcuts();
+        if (updatedShowShortcuts) {
+          await refreshShortcuts();
         }
       }
 
-      if (event.key === STORAGE_KEYS.showExtrasInHyperspace) {
-        applyHyperspaceHidden(newtabExtras, background);
+      // Turning the animation on waits for the next load, so it hides nothing on this page.
+      if (event.key === STORAGE_KEYS.showExtrasInHyperspace
+        || (event.key === STORAGE_KEYS.showHyperspace && !getShowHyperspace())) {
+        applyHyperspaceHidden(newtabExtras, background, renderRevealedShortcuts);
       }
 
       if (event.key === STORAGE_KEYS.showGoogleApps) {
         applyGoogleAppsVisibility(googleAppsLauncher, getShowGoogleApps());
       }
 
+      if (event.key === STORAGE_KEYS.kessillionButton) {
+        applyKessillionVisibility(kessillion);
+      }
+
       if (event.key === STORAGE_KEYS.language) {
         const updatedLocalization = await loadLocalization(getPreferredLanguage());
         applySearchPlaceholder(searchInput, updatedLocalization);
+        applyKessillionText(kessillion, updatedLocalization);
         googleAppsController.destroy();
         googleAppsController = initGoogleApps({
           launcher: googleAppsLauncher,

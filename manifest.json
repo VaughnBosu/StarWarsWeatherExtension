@@ -1,7 +1,8 @@
 {
   "manifest_version": 3,
   "name": "__MSG_extensionName__",
-  "version": "2.6",
+  "version": "3.0",
+  "minimum_chrome_version": "121",
   "default_locale": "en",
   "description": "__MSG_extensionDescription__",
   "icons": {
@@ -20,11 +21,11 @@
   },
   "permissions": [
     "geolocation",
-    "storage"
+    "storage",
+    "search"
   ],
   "optional_permissions": [
     "topSites",
-    "search",
     "history"
   ],
   "action": {
@@ -33,6 +34,7 @@
   },
   "background": {
     "service_worker": "./src/background.js",
+    "scripts": ["./src/background.js"],
     "type": "module"
   }
 }

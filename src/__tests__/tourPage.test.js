@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import {
-  createFetchMock,
   createSpy,
   installDom,
   installNavigator,
@@ -14,12 +15,27 @@ import { markPlanetVisited, setPreferredLanguage, STORAGE_KEYS } from '../storag
 
 globalThis.__SWW_SKIP_INIT__ = true;
 
-let tourPage = null;
+// the real page and strings, so a renamed id or key fails here
+const ROOT = join(import.meta.dir, '..', '..');
+const PAGE = readFileSync(join(ROOT, 'public', 'tour.html'), 'utf8')
+  .match(/<body[^>]*>([\s\S]*)<\/body>/)[1].replace(/<script[\s\S]*?<\/script>/g, '');
+const [english, spanish, chinese] = ['en', 'es', 'zh_TW'].map((locale) =>
+  JSON.parse(readFileSync(join(ROOT, '_locales', locale, 'messages.json'), 'utf8')));
 
 const realFetch = globalThis.fetch;
 const realBrowser = globalThis.browser;
 const realChrome = globalThis.chrome;
 const realNavigator = globalThis.navigator;
+const realTrack = Moderok.track;
+
+let tourPage = null;
+let pageEvents;
+let afterClosing;
+
+const byId = (id) => document.getElementById(id);
+const planet = () => byId('tourStage').dataset.planet;
+const press = (id) => byId(id).dispatchEvent(new Event('click', { bubbles: true, cancelable: true }));
+const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 beforeAll(async () => {
   tourPage = await import('../tourPage.js');
@@ -28,439 +44,339 @@ beforeAll(async () => {
 beforeEach(() => {
   invalidateLocalizationCache();
   installStorageMock();
+  resetTelemetryForTests();
   tourPage.resetTourPageStateForTests();
-  installDom(`
-    <div id="tourStage" class="tour-stage"></div>
-    <p id="tourVisitedStamp" hidden></p>
-    <p id="tourCounter"></p>
-    <h1 id="tourPlanetName"></h1>
-    <p id="tourPlanetDescription"></p>
-    <button id="tourPrev" type="button" data-i18n="popup_tour_prev">Prev</button>
-    <button id="tourNext" type="button" data-i18n="popup_tour_next">Next</button>
-    <div class="tour-time" role="group" data-i18n-aria-label="tour_time_of_day_label" aria-label="Time of day">
-      <button id="tourDay" type="button" data-tour-time="day" aria-pressed="true">
-        <span data-i18n="popup_tour_day">Day</span>
-      </button>
-      <button id="tourNight" type="button" data-tour-time="night" aria-pressed="false">
-        <span data-i18n="popup_tour_night">Night</span>
-      </button>
-    </div>
-    <button id="tourClose" type="button" data-i18n-aria-label="tour_back" aria-label="Back">Back</button>
-    <span data-i18n="popup_tour_title">Tour the Galaxy</span>
-    <p data-i18n="tour_keyboard_hint">Use ← → to change worlds</p>
-  `);
-  document.documentElement.lang = 'en';
+  installDom(PAGE);
+  // Back checks a moment later whether the tab closed; run by hand, so no check outlives its test
+  window.setTimeout = (callback) => { afterClosing = callback; };
   installNavigator(globalThis.window, { language: 'en-US' });
-  globalThis.browser = {
-    runtime: {
-      getURL: (path) => `chrome-extension://test/${path}`
-    }
-  };
+  globalThis.browser = { runtime: { getURL: (path) => `chrome-extension://test/${path}` } };
   delete globalThis.chrome;
+  globalThis.fetch = async (url) => {
+    const [, locale] = String(url).match(/^chrome-extension:\/\/test\/_locales\/(\w+)\/messages\.json$/);
+    return { ok: true, status: 200, json: async () => ({ en: english, es: spanish, zh_TW: chinese })[locale] };
+  };
+  pageEvents = [];
+  Moderok.track = (name, properties) => pageEvents.push([name, properties]);
 });
 
 afterEach(() => {
+  tourPage.resetTourPageStateForTests();
+  Moderok.track = realTrack;
   teardownDom();
   invalidateLocalizationCache();
   delete globalThis.localStorage;
-  if (realFetch) {
-    globalThis.fetch = realFetch;
-  } else {
-    delete globalThis.fetch;
-  }
-  if (realBrowser) {
-    globalThis.browser = realBrowser;
-  } else {
-    delete globalThis.browser;
-  }
-  if (realChrome) {
-    globalThis.chrome = realChrome;
-  } else {
-    delete globalThis.chrome;
-  }
-  if (realNavigator) {
-    globalThis.navigator = realNavigator;
-  } else {
-    delete globalThis.navigator;
-  }
+  Object.entries({ fetch: realFetch, browser: realBrowser, chrome: realChrome, navigator: realNavigator })
+    .forEach(([name, value]) => {
+      if (value) {
+        globalThis[name] = value;
+      } else {
+        delete globalThis[name];
+      }
+    });
 });
 
 describe('tour page', () => {
-  test('cycles planets, toggles night art, and shows visited stamp', async () => {
-    markPlanetVisited('kamino');
-    globalThis.fetch = createFetchMock([
-      {
-        json: {
-          popup_tour_title: { message: 'Tour the Galaxy' },
-          planet_hoth_name: { message: 'Hoth' },
-          planet_hoth_description: { message: 'Ice world' },
-          planet_kamino_name: { message: 'Kamino' },
-          planet_kamino_description: { message: 'Ocean world' },
-          passport_stamp_visited: { message: '$1 visited' }
-        }
-      }
-    ]);
-
-    await tourPage.refreshLocalization('en');
-    tourPage.attachTourControls();
-    tourPage.renderTourPlanet();
-
-    expect(document.getElementById('tourPlanetName').textContent).toBe('Hoth');
-    expect(document.getElementById('tourStage').className).toContain('hoth');
-    expect(document.getElementById('tourVisitedStamp').hidden).toBe(true);
-
-    document.getElementById('tourNext').dispatchEvent(new Event('click'));
-    expect(document.getElementById('tourPlanetName').textContent).toBe('Kamino');
-    expect(document.getElementById('tourStage').className).toContain('kamino');
-    expect(document.getElementById('tourVisitedStamp').hidden).toBe(false);
-    expect(document.getElementById('tourVisitedStamp').textContent).toBe('Kamino visited');
-
-    expect(document.getElementById('tourCounter').textContent).toBe('2 / 13');
-
-    document.getElementById('tourNight').dispatchEvent(new Event('click'));
-    expect(document.getElementById('tourStage').className).toBe('tour-stage kaminoNight');
-    expect(document.getElementById('tourNight').getAttribute('aria-pressed')).toBe('true');
-    expect(document.getElementById('tourDay').getAttribute('aria-pressed')).toBe('false');
-
-    document.getElementById('tourDay').dispatchEvent(new Event('click'));
-    expect(document.getElementById('tourStage').className).toBe('tour-stage kamino');
-    expect(document.getElementById('tourDay').getAttribute('aria-pressed')).toBe('true');
-
-    // back to an unvisited world: the stamp goes away again
-    document.getElementById('tourPrev').dispatchEvent(new Event('click'));
-    expect(document.getElementById('tourPlanetName').textContent).toBe('Hoth');
-    expect(document.getElementById('tourPlanetDescription').textContent).toBe('Ice world');
-    expect(document.getElementById('tourVisitedStamp').hidden).toBe(true);
-    expect(document.getElementById('tourVisitedStamp').textContent).toBe('');
-
-    // and Prev from the first world wraps to the last
-    document.getElementById('tourPrev').dispatchEvent(new Event('click'));
-    expect(document.getElementById('tourCounter').textContent).toBe('13 / 13');
-    expect(document.getElementById('tourStage').dataset.planet).toBe('mustafar');
+  test('loading the page starts the tour', async () => {
+    globalThis.__SWW_SKIP_INIT__ = false;
+    try {
+      // a new query makes a fresh copy of the module, which runs its page start-up
+      await import(`../tourPage.js?startup=${crypto.randomUUID()}`);
+      await settled();
+      expect(byId('tourPlanetName').textContent).toBe('Hoth');
+      expect(pageEvents).toEqual([['tour_opened', undefined]]);
+    } finally {
+      globalThis.__SWW_SKIP_INIT__ = true;
+      // ends the session, and with it that copy's keep-awake timer
+      press('tourClose');
+    }
   });
 
-  describe('session reporting', () => {
-    const realTrack = Moderok.track;
-    const realSetInterval = globalThis.setInterval;
-    const realClearInterval = globalThis.clearInterval;
-    const realNow = Date.now;
-    let pageEvents;
-    let sendMessage;
+  test.each([
+    ['en', 'en', english],
+    ['es', 'es', spanish],
+    ['zh', 'zh-TW', chinese]
+  ])('opens on the first world in the chosen language (%s)', async (language, documentLang, messages) => {
+    setPreferredLanguage(language);
+    await tourPage.initialize();
 
-    beforeEach(() => {
-      resetTelemetryForTests();
-      pageEvents = [];
-      Moderok.track = (name, properties) => pageEvents.push([name, properties]);
-      sendMessage = createSpy(() => Promise.resolve({ ok: true }));
-      globalThis.chrome = { runtime: { sendMessage } };
-      globalThis.fetch = createFetchMock([{ json: {} }]);
-    });
+    expect(document.documentElement.lang).toBe(documentLang);
+    expect(document.title).toBe(messages.popup_tour_title.message);
+    expect(byId('tourPlanetName').textContent).toBe(messages.planet_hoth_name.message);
+    expect(byId('tourPlanetDescription').textContent).toBe(messages.planet_hoth_description.message);
+    expect(byId('tourPrev').textContent).toBe(messages.popup_tour_prev.message);
+    expect(byId('tourNext').textContent).toBe(messages.popup_tour_next.message);
+    expect(byId('tourDay').textContent.trim()).toBe(messages.popup_tour_day.message);
+    expect(byId('tourNight').textContent.trim()).toBe(messages.popup_tour_night.message);
+    expect(byId('tourClose').getAttribute('aria-label')).toBe(messages.tour_back.message);
+    expect(document.querySelector('.tour-time').getAttribute('aria-label')).toBe(messages.tour_time_of_day_label.message);
+    expect(byId('tourStage').className).toBe('tour-stage hoth');
+    expect(byId('tourCounter').textContent).toBe('1 / 13');
+  });
 
-    afterEach(() => {
-      Moderok.track = realTrack;
-      globalThis.setInterval = realSetInterval;
-      globalThis.clearInterval = realClearInterval;
-      Date.now = realNow;
-      tourPage.resetTourPageStateForTests();
-    });
+  test('Next and Prev step through the worlds and wrap around', async () => {
+    await tourPage.initialize();
 
-    const workerEvents = () => sendMessage.calls
-      .map(([message]) => message)
-      .filter(({ type }) => type === 'track-event')
-      .map(({ name, properties }) => [name, properties]);
+    press('tourNext');
+    expect(byId('tourPlanetName').textContent).toBe('Kamino');
+    expect(byId('tourPlanetDescription').textContent).toBe(english.planet_kamino_description.message);
+    expect(byId('tourStage').className).toBe('tour-stage kamino');
+    expect(byId('tourCounter').textContent).toBe('2 / 13');
 
-    const setVisibility = (state) => {
-      Object.defineProperty(document, 'visibilityState', { value: state, configurable: true });
-      document.dispatchEvent(new Event('visibilitychange'));
+    press('tourPrev');
+    expect(byId('tourPlanetName').textContent).toBe('Hoth');
+    press('tourPrev');
+    expect(byId('tourPlanetName').textContent).toBe('Mustafar');
+    expect(byId('tourCounter').textContent).toBe('13 / 13');
+    press('tourNext');
+    expect(byId('tourPlanetName').textContent).toBe('Hoth');
+  });
+
+  test('the Day and Night buttons switch the artwork and stay in effect on the next world', async () => {
+    await tourPage.initialize();
+    const pressed = () => ['tourDay', 'tourNight'].map((id) => byId(id).getAttribute('aria-pressed'));
+    expect(pressed()).toEqual(['true', 'false']);
+
+    press('tourNight');
+    expect(byId('tourStage').className).toBe('tour-stage hothNight');
+    expect(pressed()).toEqual(['false', 'true']);
+
+    press('tourNext');
+    expect(byId('tourStage').className).toBe('tour-stage kaminoNight');
+
+    press('tourDay');
+    expect(byId('tourStage').className).toBe('tour-stage kamino');
+    expect(pressed()).toEqual(['true', 'false']);
+  });
+
+  test('only a world the weather has sent the user to carries the visited stamp', async () => {
+    setPreferredLanguage('es');
+    markPlanetVisited('kamino');
+    await tourPage.initialize();
+    const stamp = byId('tourVisitedStamp');
+    expect(stamp.hidden).toBe(true);
+
+    press('tourNext');
+    expect(stamp.hidden).toBe(false);
+    expect(stamp.textContent).toBe('Kamino visitado');
+
+    press('tourNext');
+    expect(stamp.hidden).toBe(true);
+    expect(stamp.textContent).toBe('');
+  });
+
+  test('a language change in another tab re-translates the tour where it is; other settings do not', async () => {
+    await tourPage.initialize();
+    press('tourNext');
+    setPreferredLanguage('es');
+    const changeElsewhere = async (key) => {
+      const event = new Event('storage');
+      Object.defineProperty(event, 'key', { value: key });
+      window.dispatchEvent(event);
+      await settled();
     };
 
-    const press = (id) => document.getElementById(id).dispatchEvent(new Event('click', { cancelable: true }));
+    await changeElsewhere(STORAGE_KEYS.unit);
+    expect(byId('tourNext').textContent).toBe('Next');
 
-    test('leaving reports how much was seen, through the worker', async () => {
-      await tourPage.initialize();
-      press('tourNext');
-      press('tourNext');
-      press('tourPrev');
-      press('tourNight');
-      expect(workerEvents()).toEqual([]);
+    await changeElsewhere(STORAGE_KEYS.language);
+    expect(document.documentElement.lang).toBe('es');
+    expect(document.title).toBe('Recorrido por la galaxia');
+    expect(byId('tourNext').textContent).toBe('Siguiente');
+    expect(planet()).toBe('kamino');
+    expect(byId('tourPlanetDescription').textContent).toBe(spanish.planet_kamino_description.message);
+  });
+});
 
-      setVisibility('hidden');
-      await Promise.resolve();
+describe('tour keyboard shortcuts', () => {
+  beforeEach(() => tourPage.initialize());
 
-      expect(workerEvents()).toEqual([
-        ['tour_viewed', { planetsViewed: 3, totalPlanets: 13, timeOfDay: 'night' }]
-      ]);
-      // the page's own SDK must not send a second copy
-      expect(pageEvents).toEqual([['tour_opened', undefined]]);
-    });
+  const timeOfDay = () => byId('tourStage').dataset.timeOfDay;
 
-    test('switching tabs, coming back and then leaving is still one session', async () => {
-      await tourPage.initialize();
-      setVisibility('hidden');
-      setVisibility('visible');
-      press('tourNext');
-      press('tourClose');
-      setVisibility('hidden');
+  function pressKey(init) {
+    const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+    document.dispatchEvent(event);
+    return event;
+  }
 
-      expect(workerEvents().map(([name]) => name)).toEqual(['tour_viewed']);
-    });
+  test('the arrows step through the worlds, and the page does not scroll with them', () => {
+    const right = pressKey({ key: 'ArrowRight', code: 'ArrowRight' });
+    expect(planet()).toBe('kamino');
+    expect(right.defaultPrevented).toBe(true);
 
-    test('becoming visible does not end the session', async () => {
-      await tourPage.initialize();
-      setVisibility('visible');
-      expect(workerEvents()).toEqual([]);
-    });
+    const left = pressKey({ key: 'ArrowLeft', code: 'ArrowLeft' });
+    expect(planet()).toBe('hoth');
+    expect(left.defaultPrevented).toBe(true);
+  });
 
-    test('the summary is sent from the page when there is no worker', async () => {
-      delete globalThis.chrome;
-      await tourPage.initialize();
-      setVisibility('hidden');
-      expect(pageEvents.map(([name]) => name)).toEqual(['tour_opened', 'tour_viewed']);
-    });
+  test.each([
+    ['n and d', { key: 'n', code: 'KeyN' }, { key: 'd', code: 'KeyD' }],
+    ['capital N and D', { key: 'N', code: 'KeyN', shiftKey: true }, { key: 'D', code: 'KeyD', shiftKey: true }],
+    ['the same keys on a Cyrillic layout', { key: 'т', code: 'KeyN' }, { key: 'в', code: 'KeyD' }],
+    // Dvorak: the letters sit on other physical keys
+    ['the same letters on a Dvorak layout', { key: 'n', code: 'KeyL' }, { key: 'd', code: 'KeyH' }]
+  ])('%s switch between night and day', (_, night, day) => {
+    pressKey(night);
+    expect(timeOfDay()).toBe('night');
+    pressKey(day);
+    expect(timeOfDay()).toBe('day');
+  });
 
-    test('the worker is kept awake until the summary is sent', async () => {
-      const timers = new Map();
-      globalThis.setInterval = (callback, ms) => {
-        timers.set('ping', { callback, ms });
-        return 'ping';
+  // Back, bookmark, new window and text selection
+  test.each([
+    ['Alt+Left', { key: 'ArrowLeft', code: 'ArrowLeft', altKey: true }],
+    ['Cmd+Left', { key: 'ArrowLeft', code: 'ArrowLeft', metaKey: true }],
+    ['Ctrl+Right', { key: 'ArrowRight', code: 'ArrowRight', ctrlKey: true }],
+    ['Shift+Right', { key: 'ArrowRight', code: 'ArrowRight', shiftKey: true }],
+    ['Shift+Left', { key: 'ArrowLeft', code: 'ArrowLeft', shiftKey: true }],
+    ['Cmd+N', { key: 'n', code: 'KeyN', metaKey: true }],
+    ['Ctrl+N', { key: 'n', code: 'KeyN', ctrlKey: true }],
+    ['any other key', { key: 'x', code: 'KeyX' }]
+  ])('%s is left to the browser', (_, init) => {
+    expect(pressKey(init).defaultPrevented).toBe(false);
+    expect(planet()).toBe('hoth');
+    expect(timeOfDay()).toBe('day');
+  });
+
+  test.each([
+    ['Cmd+D', { metaKey: true }],
+    ['Ctrl+D', { ctrlKey: true }]
+  ])('%s bookmarks the page without turning night into day', (_, modifier) => {
+    press('tourNight');
+    pressKey({ key: 'd', code: 'KeyD', ...modifier });
+    expect(timeOfDay()).toBe('night');
+  });
+});
+
+describe('tour session reporting', () => {
+  const realSetInterval = globalThis.setInterval;
+  const realClearInterval = globalThis.clearInterval;
+  const realNow = Date.now;
+  let sendMessage;
+
+  beforeEach(() => {
+    sendMessage = createSpy(() => Promise.resolve({ ok: true }));
+    globalThis.chrome = { runtime: { sendMessage } };
+  });
+
+  afterEach(() => {
+    globalThis.setInterval = realSetInterval;
+    globalThis.clearInterval = realClearInterval;
+    Date.now = realNow;
+  });
+
+  const workerEvents = () => sendMessage.calls
+    .map(([message]) => message)
+    .filter(({ type }) => type === 'track-event')
+    .map(({ name, properties }) => [name, properties]);
+
+  const setVisibility = (state) => {
+    Object.defineProperty(document, 'visibilityState', { value: state, configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  };
+
+  test('leaving reports how much was seen, through the worker', async () => {
+    await tourPage.initialize();
+    press('tourNext');
+    press('tourNext');
+    press('tourPrev');
+    press('tourNight');
+    expect(workerEvents()).toEqual([]);
+
+    setVisibility('hidden');
+    await settled();
+
+    expect(workerEvents()).toEqual([
+      ['tour_viewed', { planetsViewed: 3, totalPlanets: 13, timeOfDay: 'night' }]
+    ]);
+    // the page's own SDK must not send a second copy
+    expect(pageEvents).toEqual([['tour_opened', undefined]]);
+  });
+
+  test('switching tabs, coming back and then leaving is still one session', async () => {
+    await tourPage.initialize();
+    setVisibility('hidden');
+    setVisibility('visible');
+    press('tourNext');
+    press('tourClose');
+    setVisibility('hidden');
+
+    expect(workerEvents().map(([name]) => name)).toEqual(['tour_viewed']);
+  });
+
+  test('becoming visible does not end the session', async () => {
+    await tourPage.initialize();
+    setVisibility('visible');
+    expect(workerEvents()).toEqual([]);
+  });
+
+  test('the summary is sent from the page when there is no worker', async () => {
+    delete globalThis.chrome;
+    await tourPage.initialize();
+    setVisibility('hidden');
+    expect(pageEvents.map(([name]) => name)).toEqual(['tour_opened', 'tour_viewed']);
+  });
+
+  test('the worker is kept awake until the summary is sent', async () => {
+    const timers = new Map();
+    globalThis.setInterval = (callback, ms) => {
+      timers.set('ping', { callback, ms });
+      return 'ping';
+    };
+    globalThis.clearInterval = (id) => timers.delete(id);
+
+    await tourPage.initialize();
+    const wakes = () => sendMessage.calls.filter(([message]) => message.type === 'wake').length;
+    expect(wakes()).toBe(1);
+    const { callback, ms } = timers.get('ping');
+    const later = realNow() + ms;
+    Date.now = () => later;
+    callback();
+    expect(wakes()).toBe(2);
+    // an idle worker is stopped after 30 seconds
+    expect(ms).toBeLessThan(30000);
+
+    setVisibility('hidden');
+    expect(timers.size).toBe(0);
+  });
+
+  describe('the Back control', () => {
+    let location;
+    let sentBeforeClose;
+
+    async function goBack({ closes }) {
+      window.close = () => {
+        sentBeforeClose = workerEvents().map(([name]) => name);
+        Object.defineProperty(window, 'closed', { value: closes, configurable: true });
       };
-      globalThis.clearInterval = (id) => timers.delete(id);
-
       await tourPage.initialize();
-      const wakes = () => sendMessage.calls.filter(([message]) => message.type === 'wake').length;
-      expect(wakes()).toBe(1);
-      const { callback, ms } = timers.get('ping');
-      const later = realNow() + ms;
-      Date.now = () => later;
-      callback();
-      expect(wakes()).toBe(2);
-      // an idle worker is stopped after 30 seconds
-      expect(ms).toBeLessThan(30000);
+      location = { href: 'chrome-extension://test/public/tour.html' };
+      Object.defineProperty(window, 'location', { value: location, configurable: true });
+      press('tourClose');
+      afterClosing();
+    }
 
-      setVisibility('hidden');
-      expect(timers.size).toBe(0);
+    test('hands the session over before closing the tab', async () => {
+      await goBack({ closes: true });
+      expect(sentBeforeClose).toEqual(['tour_viewed']);
+      expect(location.href).toBe('chrome-extension://test/public/tour.html');
     });
 
-    test('the Back control hands the session over before closing, falling back to settings', async () => {
-      const realSetTimeout = globalThis.window.setTimeout;
-      let sentBeforeClose = null;
-      const closeSpy = createSpy(() => { sentBeforeClose = workerEvents().map(([name]) => name); });
-      globalThis.window.close = closeSpy;
-      let fallback = null;
-      globalThis.window.setTimeout = (callback) => { fallback = callback; };
-
-      try {
-        await tourPage.initialize();
-        const locationSpy = { href: '' };
-        Object.defineProperty(globalThis.window, 'location', { value: locationSpy, writable: true, configurable: true });
-        const click = new Event('click', { cancelable: true });
-        document.getElementById('tourClose').dispatchEvent(click);
-        expect(click.defaultPrevented).toBe(true);
-
-        expect(sentBeforeClose).toEqual(['tour_viewed']);
-        expect(closeSpy.calls.length).toBe(1);
-        // tabs opened from the popup cannot close themselves
-        fallback();
-        expect(locationSpy.href).toBe('chrome-extension://test/public/options.html');
-      } finally {
-        globalThis.window.setTimeout = realSetTimeout;
-      }
-    });
-
-    test('uncaught errors are reported under the tour page name', async () => {
-      await tourPage.initialize();
-      const event = new Event('unhandledrejection');
-      event.reason = new TypeError('secret');
-      event.reason.stack = '';
-      window.dispatchEvent(event);
-      expect(pageEvents.filter(([name]) => name === 'page_error')).toEqual([
-        ['page_error', { page: 'tour', kind: 'unhandledrejection', errorName: 'TypeError', source: '' }]
-      ]);
+    // tabs opened from the popup cannot close themselves
+    test('goes to the settings page when the tab does not close', async () => {
+      await goBack({ closes: false });
+      expect(location.href).toBe('chrome-extension://test/public/options.html');
     });
   });
 
-  test('arrow left and right keys cycle planets via key and code', async () => {
-    globalThis.fetch = createFetchMock([
-      {
-        json: {
-          popup_tour_title: { message: 'Tour the Galaxy' },
-          planet_hoth_name: { message: 'Hoth' },
-          planet_hoth_description: { message: 'Ice world' },
-          planet_kamino_name: { message: 'Kamino' },
-          planet_kamino_description: { message: 'Ocean world' },
-          planet_mustafar_name: { message: 'Mustafar' },
-          planet_mustafar_description: { message: 'Lava world' }
-        }
-      }
+  test('uncaught errors are reported under the tour page name', async () => {
+    await tourPage.initialize();
+    const event = new Event('unhandledrejection');
+    event.reason = new TypeError('secret');
+    event.reason.stack = '';
+    window.dispatchEvent(event);
+    expect(pageEvents.filter(([name]) => name === 'page_error')).toEqual([
+      ['page_error', { page: 'tour', kind: 'unhandledrejection', errorName: 'TypeError', source: '' }]
     ]);
-
-    await tourPage.refreshLocalization('en');
-    tourPage.attachKeyboardNavigation();
-    tourPage.renderTourPlanet();
-
-    expect(document.getElementById('tourPlanetName').textContent).toBe('Hoth');
-
-    document.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', bubbles: true })
-    );
-    expect(document.getElementById('tourPlanetName').textContent).toBe('Kamino');
-
-    document.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'ArrowLeft', code: 'ArrowLeft', bubbles: true })
-    );
-    expect(document.getElementById('tourPlanetName').textContent).toBe('Hoth');
-
-    // code-only path (some environments omit or normalize key differently)
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: '', code: 'ArrowRight', bubbles: true }));
-    expect(document.getElementById('tourPlanetName').textContent).toBe('Kamino');
-
-    document.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'ArrowLeft', code: 'ArrowLeft', bubbles: true })
-    );
-    document.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'ArrowLeft', code: 'ArrowLeft', bubbles: true })
-    );
-    expect(document.getElementById('tourPlanetName').textContent).toBe('Mustafar');
-  });
-
-  test('refreshLocalization updates chrome strings and planet copy for Spanish', async () => {
-    globalThis.fetch = createFetchMock([
-      {
-        json: {
-          popup_tour_title: { message: 'Recorrido por la galaxia' },
-          popup_tour_prev: { message: 'Anterior' },
-          popup_tour_next: { message: 'Siguiente' },
-          tour_back: { message: 'Atrás' },
-          tour_keyboard_hint: { message: 'Usa ← → para cambiar de mundo' },
-          tour_time_of_day_label: { message: 'Hora del día' },
-          planet_hoth_name: { message: 'Hoth' },
-          planet_hoth_description: {
-            message:
-              'Un mundo de nieve y hielo, rodeado de numerosas lunas y hogar de criaturas mortales como la wampa.'
-          }
-        }
-      }
-    ]);
-
-    await tourPage.refreshLocalization('es');
-
-    expect(document.documentElement.lang).toBe('es');
-    expect(document.title).toBe('Recorrido por la galaxia');
-    expect(document.querySelector('[data-i18n="popup_tour_title"]').textContent).toBe(
-      'Recorrido por la galaxia'
-    );
-    expect(document.getElementById('tourPrev').textContent).toBe('Anterior');
-    expect(document.getElementById('tourNext').textContent).toBe('Siguiente');
-    expect(document.getElementById('tourClose').getAttribute('aria-label')).toBe('Atrás');
-    expect(document.querySelector('[data-i18n="tour_keyboard_hint"]').textContent).toBe(
-      'Usa ← → para cambiar de mundo'
-    );
-    expect(document.querySelector('[data-i18n-aria-label="tour_time_of_day_label"]').getAttribute('aria-label')).toBe(
-      'Hora del día'
-    );
-    expect(document.getElementById('tourPlanetName').textContent).toBe('Hoth');
-    expect(document.getElementById('tourPlanetDescription').textContent).toContain(
-      'mundo de nieve y hielo'
-    );
-  });
-
-  test('refreshLocalization sets zh-TW document lang and Chinese planet copy', async () => {
-    globalThis.fetch = createFetchMock([
-      {
-        json: {
-          popup_tour_title: { message: '銀河巡遊' },
-          popup_tour_prev: { message: '上一顆' },
-          popup_tour_next: { message: '下一顆' },
-          tour_back: { message: '返回' },
-          tour_keyboard_hint: { message: '使用 ← → 切換星球' },
-          tour_time_of_day_label: { message: '時段' },
-          planet_hoth_name: { message: '霍斯' },
-          planet_hoth_description: {
-            message: '冰雪覆蓋的世界，被眾多衛星環繞，也是丸帕獸等致命生物的家園。'
-          }
-        }
-      }
-    ]);
-
-    await tourPage.refreshLocalization('zh');
-
-    expect(document.documentElement.lang).toBe('zh-TW');
-    expect(document.getElementById('tourPlanetName').textContent).toBe('霍斯');
-    expect(document.getElementById('tourPlanetDescription').textContent).toContain('冰雪覆蓋');
-    expect(document.getElementById('tourClose').getAttribute('aria-label')).toBe('返回');
-    expect(document.querySelector('[data-i18n-aria-label="tour_time_of_day_label"]').getAttribute('aria-label')).toBe(
-      '時段'
-    );
-  });
-
-  test('a language change in another tab re-translates the tour; other settings do not', async () => {
-    globalThis.fetch = createFetchMock([
-      {
-        json: {
-          popup_tour_title: { message: 'Tour the Galaxy' },
-          popup_tour_prev: { message: 'Prev' },
-          popup_tour_next: { message: 'Next' },
-          tour_back: { message: 'Back' },
-          tour_keyboard_hint: { message: 'Use ← → to change worlds' },
-          tour_time_of_day_label: { message: 'Time of day' },
-          planet_hoth_name: { message: 'Hoth' },
-          planet_hoth_description: { message: 'Ice world' }
-        }
-      },
-      {
-        json: {
-          popup_tour_title: { message: 'Recorrido por la galaxia' },
-          popup_tour_prev: { message: 'Anterior' },
-          popup_tour_next: { message: 'Siguiente' },
-          tour_back: { message: 'Atrás' },
-          tour_keyboard_hint: { message: 'Usa ← → para cambiar de mundo' },
-          tour_time_of_day_label: { message: 'Hora del día' },
-          planet_hoth_name: { message: 'Hoth' },
-          planet_hoth_description: {
-            message: 'Un mundo de nieve y hielo.'
-          }
-        }
-      }
-    ]);
-
-    await tourPage.refreshLocalization('en');
-    expect(document.getElementById('tourPrev').textContent).toBe('Prev');
-
-    tourPage.attachLanguageStorageListener();
-    setPreferredLanguage('es');
-
-    const storageEvent = new Event('storage');
-    Object.defineProperty(storageEvent, 'key', { value: STORAGE_KEYS.language });
-    window.dispatchEvent(storageEvent);
-
-    // let the async storage handler finish
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    expect(document.documentElement.lang).toBe('es');
-    expect(document.getElementById('tourPrev').textContent).toBe('Anterior');
-    expect(document.getElementById('tourPlanetDescription').textContent).toContain(
-      'mundo de nieve y hielo'
-    );
-    expect(document.querySelector('[data-i18n-aria-label="tour_time_of_day_label"]').getAttribute('aria-label')).toBe(
-      'Hora del día'
-    );
-    expect(document.getElementById('tourClose').getAttribute('aria-label')).toBe('Atrás');
-    expect(document.title).toBe('Recorrido por la galaxia');
-
-    const fetchesSoFar = globalThis.fetch.calls.length;
-    const unitEvent = new Event('storage');
-    Object.defineProperty(unitEvent, 'key', { value: STORAGE_KEYS.unit });
-    window.dispatchEvent(unitEvent);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(globalThis.fetch.calls.length).toBe(fetchesSoFar);
-  });
-
-  test('closeTourPage attempts to close the tab', () => {
-    const closeSpy = createSpy(() => {});
-    globalThis.window.close = closeSpy;
-
-    tourPage.closeTourPage();
-    expect(closeSpy.calls.length).toBe(1);
   });
 });

@@ -133,6 +133,8 @@ const rows = [
   ['Upstream attempts', totals.attempts ?? 0],
   ['Upstream successes', totals.success ?? 0],
   ['Provider 429 responses', totals.provider429 ?? 0],
+  ['Provider 5xx responses', totals.provider5xx ?? 0],
+  ['Provider timeouts', totals.timeouts ?? 0],
   ['Provider auth denials', totals.authDenied ?? 0],
   ['Provider-budget refusals', totals.budgetRefused ?? 0]
 ];

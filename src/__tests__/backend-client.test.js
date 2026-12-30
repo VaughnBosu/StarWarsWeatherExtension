@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, jest, setSystemTime, test } from 'bun:test';
 import {
   BackendRequestError,
   buildWeatherCoordinateKey,
@@ -7,6 +7,7 @@ import {
   normalizeLocationQuery,
   searchLocations
 } from '../backend-client.js';
+import { BACKEND_REQUEST_TIMEOUT_MS } from '../config.js';
 import { createFetchMock } from './testUtils.js';
 
 const realFetch = globalThis.fetch;
@@ -41,33 +42,29 @@ afterEach(() => {
 });
 
 describe('backend configuration', () => {
-  test('requires a configured backend and never falls back to a provider key', async () => {
-    delete globalThis.BACKEND_BASE_URL;
-    await expect(getWeather(42.33, -83.05)).rejects.toMatchObject({
-      code: 'backend_not_configured'
-    });
-  });
-
   test.each([
-    ['plain HTTP on a public host', 'http://weather.example.test', 'must use HTTPS'],
-    ['embedded credentials', 'https://user:pass@weather.example.test', 'configuration is invalid'],
-    ['a query string', 'https://weather.example.test?key=1', 'configuration is invalid'],
-    ['a fragment', 'https://weather.example.test#x', 'configuration is invalid'],
-    ['text that is not a URL', 'weather service', 'configuration is invalid'],
-    ['an empty value', '   ', 'not configured']
-  ])('refuses a backend URL with %s before any request', async (_label, url, message) => {
+    ['nothing configured', undefined],
+    ['an empty value', '   '],
+    ['text that is not a URL', 'weather service'],
+    ['plain HTTP on a public host', 'http://weather.example.test'],
+    ['plain HTTP on a host that only starts like localhost', 'http://localhost.example.test'],
+    ['a user name', 'https://user@weather.example.test'],
+    ['a password', 'https://:pass@weather.example.test'],
+    ['a query string', 'https://weather.example.test?key=1'],
+    ['a fragment', 'https://weather.example.test#x']
+  ])('refuses a backend URL with %s before any request', async (_label, url) => {
     globalThis.BACKEND_BASE_URL = url;
     globalThis.fetch = createFetchMock([{ json: VALID_WEATHER_RESPONSE }]);
     const error = await getWeather(42.33, -83.05).catch((caught) => caught);
     expect(error).toBeInstanceOf(BackendRequestError);
-    expect(error.message).toContain(message);
-    expect(error.code).toBe('backend_not_configured');
+    expect(error).toMatchObject({ code: 'backend_not_configured', retryable: false });
     expect(globalThis.fetch.calls).toHaveLength(0);
   });
 
   test.each([
     ['http://localhost:8787', 'http://localhost:8787/v1/weather'],
     ['http://127.0.0.1:8787/', 'http://127.0.0.1:8787/v1/weather'],
+    ['http://[::1]:8787', 'http://[::1]:8787/v1/weather'],
     ['https://weather.example.test/prod/', 'https://weather.example.test/prod/v1/weather']
   ])('accepts %s for local development or a stage path', async (base, expected) => {
     globalThis.BACKEND_BASE_URL = base;
@@ -92,9 +89,7 @@ describe('weather requests', () => {
     expect(result).toEqual({
       weather: VALID_WEATHER_RESPONSE.weather,
       observedAt: '2026-08-29T12:00:00.000Z',
-      freshUntil: '2026-08-29T12:20:00.000Z',
       stale: false,
-      cacheStatus: 'miss',
       location: { name: 'Detroit', state: 'Michigan', country: 'US' }
     });
   });
@@ -112,17 +107,18 @@ describe('weather requests', () => {
   test('reports whether the backend served the reading stale', async () => {
     globalThis.fetch = createFetchMock([
       { json: { ...VALID_WEATHER_RESPONSE, stale: true, cacheStatus: 'stale-upstream-error' } },
-      { json: { ...VALID_WEATHER_RESPONSE, stale: undefined, cacheStatus: undefined, location: undefined } }
+      { json: { ...VALID_WEATHER_RESPONSE, stale: undefined, location: undefined } }
     ]);
-    expect(await getWeather(42.33, -83.05)).toMatchObject({ stale: true, cacheStatus: 'stale-upstream-error' });
+    expect(await getWeather(42.33, -83.05)).toMatchObject({ stale: true });
     // a different cell, so the second call is not coalesced with the first
-    expect(await getWeather(10, 20)).toMatchObject({ stale: false, cacheStatus: 'unknown', location: null });
+    expect(await getWeather(10, 20)).toMatchObject({ stale: false, location: null });
   });
 
   test.each([
-    ['latitude above 90', 91, 0],
-    ['latitude below -90', -91, 0],
-    ['longitude past 180', 0, 181],
+    ['latitude above 90', 90.01, 0],
+    ['latitude below -90', -90.01, 0],
+    ['longitude above 180', 0, 180.01],
+    ['longitude below -180', 0, -180.01],
     ['a string coordinate', '42.33', 0],
     ['NaN', Number.NaN, 0]
   ])('refuses %s without a request', async (_label, lat, lon) => {
@@ -132,15 +128,33 @@ describe('weather requests', () => {
     expect(globalThis.fetch.calls).toHaveLength(0);
   });
 
+  test.each([[90, 180], [-90, -180]])('accepts the edge of the map at %s, %s', async (lat, lon) => {
+    globalThis.fetch = createFetchMock([{ json: VALID_WEATHER_RESPONSE }]);
+    await getWeather(lat, lon);
+    const { searchParams } = new URL(globalThis.fetch.calls[0]);
+    expect([searchParams.get('lat'), searchParams.get('lon')]).toEqual([String(lat), String(lon)]);
+  });
+
   test.each([
-    ['a response that is not an object', []],
+    ['an empty response', null],
+    ['a list', []],
     ['a missing weather object', { ...VALID_WEATHER_RESPONSE, weather: null }],
+    // must not be read as zero degrees
+    ['a missing temperature', { ...VALID_WEATHER_RESPONSE, weather: { weather: [{ main: 'Clear' }], main: {} } }],
+    ['a temperature sent as text', { ...VALID_WEATHER_RESPONSE, weather: { weather: [{ main: 'Clear' }], main: { temp: '70' } } }],
     ['a missing condition', { ...VALID_WEATHER_RESPONSE, weather: { weather: [], main: { temp: 70 } } }],
+    ['a blank condition', { ...VALID_WEATHER_RESPONSE, weather: { weather: [{ main: ' ' }], main: { temp: 70 } } }],
     ['a missing observation time', { ...VALID_WEATHER_RESPONSE, observedAt: undefined }],
-    ['an unparseable freshness time', { ...VALID_WEATHER_RESPONSE, freshUntil: 'soon' }]
+    ['an unparseable observation time', { ...VALID_WEATHER_RESPONSE, observedAt: 'soon' }]
   ])('rejects %s as an invalid response, not a retryable outage', async (_label, json) => {
     globalThis.fetch = createFetchMock([{ json }]);
     await expect(getWeather(42.33, -83.05)).rejects.toMatchObject({ code: 'invalid_response', retryable: false });
+  });
+
+  test('accepts a reading of exactly zero degrees', async () => {
+    const weather = { weather: [{ main: 'Snow' }], main: { temp: 0 } };
+    globalThis.fetch = createFetchMock([{ json: { ...VALID_WEATHER_RESPONSE, weather } }]);
+    expect((await getWeather(42.33, -83.05)).weather).toEqual(weather);
   });
 
   test('classifies an unreachable service and an unreadable body differently', async () => {
@@ -153,6 +167,15 @@ describe('weather requests', () => {
       ok: true, status: 200, json: async () => { throw new SyntaxError('Unexpected token <'); }
     });
     await expect(getWeather(42.33, -83.05)).rejects.toMatchObject({ code: 'invalid_response', retryable: false });
+  });
+
+  // What json() rejects with here; Firefox tells a closed connection from a reset one.
+  test.each([
+    ['Chrome, or closed in Firefox', new TypeError('Failed to fetch')],
+    ['reset in Firefox', new DOMException('The operation was aborted.', 'AbortError')]
+  ])('a connection dropped partway through the body is a retryable network error: %s', async (_label, error) => {
+    globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => { throw error; } });
+    await expect(getWeather(42.33, -83.05)).rejects.toMatchObject({ code: 'network_error', retryable: true });
   });
 
   test.each([
@@ -173,116 +196,85 @@ describe('weather requests', () => {
     expect(buildWeatherCoordinateKey(42.331234567891, 1e-7)).toBe('42.33,0.00');
   });
 
-  test('rejects a payload without temperature instead of interpreting it as zero', async () => {
-    globalThis.fetch = createFetchMock([{
-      json: {
-        ...VALID_WEATHER_RESPONSE,
-        weather: { weather: [{ main: 'Clear' }], main: {} }
-      }
-    }]);
+  describe('Retry-After', () => {
+    beforeEach(() => { setSystemTime(new Date('2026-08-29T12:00:00.000Z')); });
+    afterEach(() => { setSystemTime(); });
 
-    await expect(getWeather(42.33, -83.05)).rejects.toMatchObject({
-      code: 'invalid_response'
+    test.each([
+      ['seconds', '300', 300],
+      ['a date to come', 'Sat, 29 Aug 2026 12:02:00 GMT', 120],
+      ['a date gone by', 'Sat, 29 Aug 2026 11:59:00 GMT', 0],
+      ['text that is neither', 'soon', null],
+      ['no header', undefined, null]
+    ])('is passed on in seconds: %s', async (_label, header, retryAfterSeconds) => {
+      globalThis.fetch = createFetchMock([{ ok: false, status: 503, headers: { 'Retry-After': header } }]);
+      await expect(getWeather(42.33, -83.05)).rejects.toMatchObject({ status: 503, retryAfterSeconds });
     });
   });
 
-  test('preserves retryable HTTP status details for stale fallback decisions', async () => {
-    globalThis.fetch = createFetchMock([{ ok: false, status: 429 }]);
-
-    await expect(getWeather(42.33, -83.05)).rejects.toMatchObject({
-      status: 429,
-      retryable: true,
-      code: 'http_error'
-    });
-  });
-
-  test('carries a delta-seconds Retry-After so clients can back off', async () => {
-    globalThis.fetch = createFetchMock([{ ok: false, status: 503, headers: { 'Retry-After': '300' } }]);
-
-    await expect(getWeather(42.33, -83.05)).rejects.toMatchObject({
-      status: 503,
-      retryable: true,
-      retryAfterSeconds: 300
-    });
-  });
-
-  test('reads an HTTP-date Retry-After and ignores a missing one', async () => {
-    const inTwoMinutes = new Date(Date.now() + 120000).toUTCString();
-    globalThis.fetch = createFetchMock([
-      { ok: false, status: 429, headers: { 'Retry-After': inTwoMinutes } },
-      { ok: false, status: 429 }
-    ]);
-
-    const first = await getWeather(42.33, -83.05).catch((error) => error);
-    expect(first.retryAfterSeconds).toBeGreaterThanOrEqual(118);
-    expect(first.retryAfterSeconds).toBeLessThanOrEqual(120);
-    await expect(getWeather(42.33, -83.05)).rejects.toMatchObject({ retryAfterSeconds: null });
-  });
-
-  test('a Retry-After in the past is zero, and an unreadable one is ignored', async () => {
-    globalThis.fetch = createFetchMock([
-      { ok: false, status: 429, headers: { 'Retry-After': new Date(Date.now() - 60000).toUTCString() } },
-      { ok: false, status: 429, headers: { 'Retry-After': 'soon' } }
-    ]);
-    await expect(getWeather(42.33, -83.05)).rejects.toMatchObject({ retryAfterSeconds: 0 });
-    await expect(getWeather(42.33, -83.05)).rejects.toMatchObject({ retryAfterSeconds: null });
-  });
-
-  test('aborts a stalled request at the configured eight seconds', async () => {
-    globalThis.fetch = (_url, options) => new Promise((_resolve, reject) => {
-      options.signal.addEventListener('abort', () => {
-        const error = new Error('aborted');
-        error.name = 'AbortError';
-        reject(error);
-      }, { once: true });
-    });
-    // run the abort timer at once, but record how long it was set for
-    const realSetTimeout = globalThis.setTimeout;
-    const delays = [];
-    globalThis.setTimeout = (callback, delay) => {
-      delays.push(delay);
-      return realSetTimeout(callback, 0);
-    };
-
+  test.each([
+    ['before the headers', (stall) => stall()],
+    ['partway through the body', async (stall) => ({ ok: true, status: 200, json: stall })]
+  ])('gives up on a request stalled %s at the configured timeout, not before', async (_label, respond) => {
+    let signal;
+    let onStall;
+    const stalled = new Promise((resolve) => { onStall = resolve; });
+    globalThis.fetch = (_url, options) => respond(() => new Promise((_resolve, reject) => {
+      signal = options.signal;
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      onStall();
+    }));
+    jest.useFakeTimers();
     try {
-      await expect(getWeather(1, 2)).rejects.toMatchObject({ code: 'timeout', retryable: true });
+      const request = getWeather(1, 2).catch((error) => error);
+      await Promise.race([stalled, request]);
+      jest.advanceTimersByTime(BACKEND_REQUEST_TIMEOUT_MS - 1);
+      expect(signal.aborted).toBe(false);
+      jest.advanceTimersByTime(1);
+      expect(signal.aborted).toBe(true);
+      expect(await request).toMatchObject({ code: 'timeout', retryable: true });
     } finally {
-      globalThis.setTimeout = realSetTimeout;
+      jest.useRealTimers();
     }
-    expect(delays).toEqual([8000]);
   });
 });
 
 describe('location requests', () => {
-  test('keeps reverse lookups on the two-decimal place-name grid', async () => {
+  test('names a place, asking on the two-decimal place-name grid', async () => {
     globalThis.fetch = createFetchMock([{
-      json: { location: { name: 'Detroit', state: 'Michigan', country: 'US' } }
+      json: { location: { name: ' Singapore ', country: 'SG', lat: 1.29, lon: 103.85 } }
     }]);
 
-    await getReverseLocation(42.3319, -83.0458);
+    expect(await getReverseLocation(1.2899, 103.8519))
+      .toEqual({ name: 'Singapore', state: '', country: 'SG', lat: 1.29, lon: 103.85 });
 
     const url = new URL(globalThis.fetch.calls[0]);
     expect(url.pathname).toBe('/v1/locations/reverse');
-    expect(url.searchParams.get('lat')).toBe('42.33');
-    expect(url.searchParams.get('lon')).toBe('-83.05');
+    expect(url.searchParams.get('lat')).toBe('1.29');
+    expect(url.searchParams.get('lon')).toBe('103.85');
   });
 
-  test('a coordinate with no place is null; a malformed reverse reply is an error', async () => {
-    globalThis.fetch = createFetchMock([
-      { json: { location: null } },
-      { json: {} },
-      { json: { location: { state: 'Michigan' } } }
-    ]);
+  test('a coordinate with no place is null', async () => {
+    globalThis.fetch = createFetchMock([{ json: { location: null } }]);
     expect(await getReverseLocation(0, 0)).toBeNull();
-    await expect(getReverseLocation(1, 1)).rejects.toMatchObject({ code: 'invalid_response' });
-    await expect(getReverseLocation(2, 2)).rejects.toMatchObject({ code: 'invalid_response' });
   });
 
-  test('a finished lookup is not reused: the next call asks again', async () => {
+  test.each([
+    ['is empty', null],
+    ['has no location', {}],
+    ['has a location without a name', { location: { state: 'Michigan' } }]
+  ])('a reverse reply that %s is an error, not "no place here"', async (_label, json) => {
+    globalThis.fetch = createFetchMock([{ json }]);
+    await expect(getReverseLocation(1, 1)).rejects.toMatchObject({ code: 'invalid_response' });
+  });
+
+  test('a finished lookup is not reused, whether it failed or not', async () => {
     globalThis.fetch = createFetchMock([
+      { ok: false, status: 503 },
       { json: { location: { name: 'Detroit', state: 'Michigan', country: 'US' } } },
       { json: { location: { name: 'Windsor', state: 'Ontario', country: 'CA' } } }
     ]);
+    await expect(getReverseLocation(42.33, -83.05)).rejects.toMatchObject({ status: 503 });
     expect((await getReverseLocation(42.33, -83.05)).name).toBe('Detroit');
     expect((await getReverseLocation(42.33, -83.05)).name).toBe('Windsor');
   });
@@ -299,7 +291,6 @@ describe('location requests', () => {
 
     const first = getReverseLocation(42.33, -83.05);
     const second = getReverseLocation(42.33, -83.05);
-    await Promise.resolve();
     expect(calls).toBe(1);
 
     resolveFetch({
@@ -309,70 +300,107 @@ describe('location requests', () => {
     });
 
     const [a, b] = await Promise.all([first, second]);
-    expect(a).toEqual(b);
     expect(a.name).toBe('Detroit');
+    expect(b).toEqual(a);
   });
 
-  test('normalizes search text and ignores malformed location entries', async () => {
+  test('lookups of different places at the same time each get their own answer', async () => {
+    globalThis.fetch = createFetchMock([
+      { json: { location: { name: 'Detroit', country: 'US' } } },
+      { json: { location: { name: 'Singapore', country: 'SG' } } }
+    ]);
+    const places = await Promise.all([getReverseLocation(42.33, -83.05), getReverseLocation(1.29, 103.85)]);
+    expect(places.map((place) => place.name)).toEqual(['Detroit', 'Singapore']);
+  });
+
+  test('normalizes search text and drops places it could not get weather for', async () => {
+    const detroit = { name: 'Detroit', state: 'Michigan', country: 'US', lat: 42.33, lon: -83.05 };
     globalThis.fetch = createFetchMock([{
       json: {
         locations: [
-          { name: 'Detroit', state: 'Michigan', country: 'US', lat: 42.33, lon: -83.05 },
-          { name: 'Missing coordinates', country: 'US' }
+          { ...detroit, lat: undefined },
+          { ...detroit, lat: '42.33' },
+          { ...detroit, lat: 90.01 },
+          { ...detroit, lat: -90.01 },
+          { ...detroit, lon: undefined },
+          { ...detroit, lon: 180.01 },
+          { ...detroit, lon: -180.01 },
+          { ...detroit, name: ' ' },
+          detroit
         ]
       }
     }]);
 
-    const results = await searchLocations('  Detroit   MI  ');
+    expect(await searchLocations('  Detroit   MI  ')).toEqual([detroit]);
     const url = new URL(globalThis.fetch.calls[0]);
     expect(url.pathname).toBe('/v1/locations/search');
     expect(url.searchParams.get('q')).toBe('Detroit MI');
     expect(url.searchParams.get('limit')).toBe('5');
-    expect(results).toEqual([{ name: 'Detroit', state: 'Michigan', country: 'US', lat: 42.33, lon: -83.05 }]);
   });
 
-  test('keeps at most five places and rejects replies it cannot use', async () => {
-    const place = (index) => ({ name: `City ${index}`, country: 'US', lat: index, lon: index });
-    globalThis.fetch = createFetchMock([
-      { json: { locations: Array.from({ length: 8 }, (_, index) => place(index)) } },
-      { json: { locations: 'none' } },
-      { json: { locations: [{ name: 'No coordinates' }, { lat: 1, lon: 2 }] } },
-      { json: { locations: [] } }
-    ]);
+  test('keeps at most five places', async () => {
+    const locations = Array.from({ length: 8 }, (_, index) => ({ name: `City ${index}`, country: 'US', lat: index, lon: index }));
+    globalThis.fetch = createFetchMock([{ json: { locations } }]);
     expect((await searchLocations('City')).map((entry) => entry.name))
       .toEqual(['City 0', 'City 1', 'City 2', 'City 3', 'City 4']);
-    await expect(searchLocations('Town')).rejects.toMatchObject({ code: 'invalid_response' });
-    // every entry unusable is a broken reply, not "no such city"
-    await expect(searchLocations('Village')).rejects.toMatchObject({ code: 'invalid_response' });
+  });
+
+  test('no such city is an empty list', async () => {
+    globalThis.fetch = createFetchMock([{ json: { locations: [] } }]);
     expect(await searchLocations('Atlantis')).toEqual([]);
   });
 
-  test('a full-width query is sent in its normal form', async () => {
+  test.each([
+    ['is empty', null],
+    ['has no list', { locations: 'none' }],
+    ['has only entries without coordinates', { locations: [{ name: 'Detroit' }] }]
+  ])('a search reply that %s is an error, not "no such city"', async (_label, json) => {
+    globalThis.fetch = createFetchMock([{ json }]);
+    await expect(searchLocations('Detroit')).rejects.toMatchObject({ code: 'invalid_response' });
+  });
+
+  test.each([
+    ['a full-width query in its normal form', 'Ｄｅｔｒｏｉｔ', 'Detroit'],
+    ['an ampersand as part of the name', 'Bosnia & Herzegovina', 'Bosnia & Herzegovina'],
+    ['a pasted tab as a space', 'Detroit\tMI', 'Detroit MI'],
+    ['a pasted line break as a space', 'Detroit,\r\n MI\n', 'Detroit, MI']
+  ])('sends %s', async (_label, query, sent) => {
     globalThis.fetch = createFetchMock([{ json: { locations: [] } }]);
-    await searchLocations('Ｄｅｔｒｏｉｔ');
-    expect(new URL(globalThis.fetch.calls[0]).searchParams.get('q')).toBe('Detroit');
+    await searchLocations(query);
+    expect(new URL(globalThis.fetch.calls[0]).searchParams.get('q')).toBe(sent);
   });
 
-  test('bounds location queries before issuing a request', () => {
-    expect(normalizeLocationQuery(' Detroit   MI ')).toBe('Detroit MI');
-    expect(() => normalizeLocationQuery(' A ')).toThrow(BackendRequestError);
-    expect(() => normalizeLocationQuery('')).toThrow(BackendRequestError);
-    expect(() => normalizeLocationQuery('x'.repeat(81))).toThrow(BackendRequestError);
-  });
-});
-
-describe('search queries the backend would reject', () => {
-  test('resolve to no results without issuing a request', async () => {
+  test('a search the backend would refuse has no results and sends nothing', async () => {
     globalThis.fetch = createFetchMock([]);
     expect(await searchLocations('A')).toEqual([]);
     expect(await searchLocations('New York!')).toEqual([]);
+    expect(await searchLocations('A\t')).toEqual([]);
+    expect(await searchLocations('Detroit\u0000MI')).toEqual([]);
+    expect(await searchLocations('Detroit\vMI')).toEqual([]);
     expect(globalThis.fetch.calls).toHaveLength(0);
   });
+});
 
-  test('normalizeLocationQuery applies the backend character contract', () => {
-    expect(normalizeLocationQuery("St. John's")).toBe("St. John's");
-    expect(normalizeLocationQuery('\u0628\u0646\u062f\u0631\u200c\u0639\u0628\u0627\u0633')).toContain('\u200c');
-    expect(() => normalizeLocationQuery('Detroit?')).toThrow(BackendRequestError);
-    expect(() => normalizeLocationQuery('De\u200btroit')).toThrow(BackendRequestError);
+// backend/tests/validation.test.js checks that the backend draws the same lines.
+describe('normalizeLocationQuery', () => {
+  test.each([
+    ['extra spaces', ' Detroit   MI ', 'Detroit MI'],
+    ['two characters', 'Ur', 'Ur'],
+    ['eighty characters that take two code units each', '𠮷'.repeat(80), '𠮷'.repeat(80)],
+    ['place-name punctuation', "St. John's", "St. John's"],
+    ['a zero-width non-joiner, which Persian names need', 'بندر\u200cعباس', 'بندر\u200cعباس']
+  ])('accepts %s', (_label, query, normalized) => {
+    expect(normalizeLocationQuery(query)).toBe(normalized);
+  });
+
+  test.each([
+    ['nothing', ''],
+    ['a value that is not text', undefined],
+    ['one character between spaces', ' A '],
+    ['81 characters', 'x'.repeat(81)],
+    ['other punctuation', 'Detroit?'],
+    ['an invisible character', 'De\u200btroit']
+  ])('refuses %s', (_label, query) => {
+    expect(() => normalizeLocationQuery(query)).toThrow(BackendRequestError);
   });
 });

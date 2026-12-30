@@ -5,9 +5,14 @@ import {
   GEOCODE_CACHE_TTL_MS,
   GEOCODE_NEGATIVE_CACHE_TTL_MS,
   GEOCODE_QUERY_CACHE_MAX_ENTRIES,
-  GEOCODING_RESULT_LIMIT
+  GEOCODING_RESULT_LIMIT,
+  KESSILLION_MIN_AGE_MS,
+  MAX_PINNED_LINKS,
+  PINNED_TITLE_MAX_LENGTH
 } from './config.js';
+import { buildLocationSearchText } from './backend-client.js';
 import { roundCoordinate } from './coordinates.js';
+import { normalizePinnedUrl } from './links.js';
 
 const STORAGE_KEYS = Object.freeze({
   cache: 'sww.cache',
@@ -17,9 +22,14 @@ const STORAGE_KEYS = Object.freeze({
   manualLocation: 'manualLocation',
   showSearchBar: 'showSearchBar',
   showShortcuts: 'showShortcuts',
+  pinnedLinks: 'sww.pinnedLinks',
+  showHyperspace: 'showHyperspace',
   showExtrasInHyperspace: 'showExtrasInHyperspace',
   showGoogleApps: 'showGoogleApps',
   onboardingComplete: 'onboardingComplete',
+  onboardingUnreported: 'sww.onboardingUnreported',
+  firstUsedAt: 'sww.firstUsedAt',
+  kessillionButton: 'sww.kessillionButton',
   visitedPlanets: 'sww.visitedPlanets',
   geocodeCache: 'sww.geocodeCache',
   geocodeQueryCache: 'sww.geocodeQueryCache',
@@ -244,16 +254,15 @@ export function writeGeocodeCache(latitude, longitude, details) {
 }
 
 /**
- * Folds the query the same way backend-client.js normalizeLocationQuery does before
- * sending it, so identical backend requests share one local cache entry.
+ * Keyed on the text the search is sent as, so identical backend requests share one local
+ * cache entry. null for a query that is refused unsent: its empty answer is not cached.
  */
 export function buildGeocodeQueryKey(query) {
-  if (typeof query !== 'string') {
+  try {
+    return buildLocationSearchText(query).toLowerCase();
+  } catch {
     return null;
   }
-
-  const key = query.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
-  return key || null;
 }
 
 /**
@@ -380,11 +389,6 @@ export function getPreferredLanguage() {
 }
 
 export function setPreferredLanguage(language) {
-  if (!language) {
-    localStorage.removeItem(STORAGE_KEYS.language);
-    return;
-  }
-
   localStorage.setItem(STORAGE_KEYS.language, language.toLowerCase());
 }
 
@@ -396,11 +400,6 @@ export function getPreferredUnit() {
 }
 
 export function setPreferredUnit(unit) {
-  if (!unit) {
-    localStorage.removeItem(STORAGE_KEYS.unit);
-    return;
-  }
-
   const normalised = unit.toLowerCase();
   const value = normalised === 'celsius' ? 'celsius' : 'fahrenheit';
   localStorage.setItem(STORAGE_KEYS.unit, value);
@@ -517,12 +516,74 @@ export function setShowSearchBar(value) {
   setBooleanSetting(STORAGE_KEYS.showSearchBar, value);
 }
 
+/** False until the search bar is switched either way, while getShowSearchBar() answers off. */
+export function hasStoredSearchBar() {
+  return localStorage.getItem(STORAGE_KEYS.showSearchBar) !== null;
+}
+
 export function getShowShortcuts() {
   return getBooleanSetting(STORAGE_KEYS.showShortcuts);
 }
 
 export function setShowShortcuts(value) {
   setBooleanSetting(STORAGE_KEYS.showShortcuts, value);
+}
+
+/** The user's own links as { title, url }, in the order they were added; title may be ''. */
+export function getPinnedLinks() {
+  // guarded like getVisitedPlanets: this runs in the new-tab render path
+  let raw;
+  try {
+    raw = localStorage.getItem(STORAGE_KEYS.pinnedLinks);
+  } catch (error) {
+    console.warn('Unable to read pinned links', error);
+    return [];
+  }
+
+  if (!raw) {
+    return [];
+  }
+
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      throw new Error('Pinned links is not an array');
+    }
+
+    const links = new Map();
+    parsed.forEach((entry) => {
+      const url = normalizePinnedUrl(entry?.url);
+      if (url && !links.has(url)) {
+        const title = typeof entry.title === 'string' ? entry.title.trim() : '';
+        links.set(url, { title: title.slice(0, PINNED_TITLE_MAX_LENGTH), url });
+      }
+    });
+    return [...links.values()].slice(0, MAX_PINNED_LINKS);
+  } catch (error) {
+    console.warn('Failed to parse pinned links', error);
+    safeRemoveItem(STORAGE_KEYS.pinnedLinks);
+    return [];
+  }
+}
+
+/** False when the browser refused to save them. */
+export function setPinnedLinks(links) {
+  return safeSetItem(STORAGE_KEYS.pinnedLinks, JSON.stringify(links));
+}
+
+export function prefersReducedMotion() {
+  return typeof window !== 'undefined'
+    && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true;
+}
+
+/** A stored choice wins either way; until then the animation follows the device's motion preference. */
+export function getShowHyperspace() {
+  const stored = localStorage.getItem(STORAGE_KEYS.showHyperspace);
+  return stored === null ? !prefersReducedMotion() : stored === 'true';
+}
+
+export function setShowHyperspace(value) {
+  setBooleanSetting(STORAGE_KEYS.showHyperspace, value);
 }
 
 export function getShowExtrasInHyperspace() {
@@ -545,12 +606,79 @@ export function setShowGoogleApps(value) {
   setBooleanSetting(STORAGE_KEYS.showGoogleApps, value);
 }
 
+/**
+ * When this browser started using the extension. Versions before 3.0 did not record it, so
+ * for them it is the oldest date still in storage, which can only be too recent.
+ */
+function readFirstUsedAt() {
+  const stored = Number(localStorage.getItem(STORAGE_KEYS.firstUsedAt));
+  if (stored > 0) {
+    return stored;
+  }
+
+  const dates = [STORAGE_KEYS.geocodeCache, STORAGE_KEYS.geocodeQueryCache, STORAGE_KEYS.lastKnownWeather]
+    .flatMap((key) => [...(localStorage.getItem(key) ?? '').matchAll(/"lastUpdated":"([^"]+)"/g)])
+    .map(([, date]) => Date.parse(date))
+    .filter((time) => time > 0);
+  const firstUsedAt = Math.min(Date.now(), ...dates);
+  safeSetItem(STORAGE_KEYS.firstUsedAt, String(firstUsedAt));
+  return firstUsedAt;
+}
+
+const KESSILLION_CLOSED = 'closed';
+
+/** The local date, because that is when the game moves on to its next route. */
+function localDay() {
+  return new Date().toDateString();
+}
+
+/** Holds 'closed', or the day the game was last opened from the button. */
+export function isKessillionButtonShown() {
+  if (Date.now() - readFirstUsedAt() < KESSILLION_MIN_AGE_MS) {
+    return false;
+  }
+
+  const stored = localStorage.getItem(STORAGE_KEYS.kessillionButton);
+  return stored !== KESSILLION_CLOSED && stored !== localDay();
+}
+
+export function isKessillionButtonClosed() {
+  return localStorage.getItem(STORAGE_KEYS.kessillionButton) === KESSILLION_CLOSED;
+}
+
+export function hideKessillionButtonForToday() {
+  // another tab may have closed it for good
+  if (!isKessillionButtonClosed()) {
+    safeSetItem(STORAGE_KEYS.kessillionButton, localDay());
+  }
+}
+
+export function closeKessillionButton() {
+  safeSetItem(STORAGE_KEYS.kessillionButton, KESSILLION_CLOSED);
+}
+
 export function isOnboardingComplete() {
   return getBooleanSetting(STORAGE_KEYS.onboardingComplete);
 }
 
 export function markOnboardingComplete() {
   setBooleanSetting(STORAGE_KEYS.onboardingComplete, true);
+}
+
+/**
+ * Whether setup is done but its last button is still to be pressed, which is what gets
+ * reported. Nothing is stored for people who finished before 3.0, whose finish was.
+ */
+export function isOnboardingUnreported() {
+  return getBooleanSetting(STORAGE_KEYS.onboardingUnreported);
+}
+
+export function setOnboardingUnreported(unreported) {
+  if (unreported) {
+    setBooleanSetting(STORAGE_KEYS.onboardingUnreported, true);
+  } else {
+    safeRemoveItem(STORAGE_KEYS.onboardingUnreported);
+  }
 }
 
 export function getVisitedPlanets() {

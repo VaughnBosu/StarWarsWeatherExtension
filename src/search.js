@@ -1,4 +1,5 @@
-import { getFaviconUrl } from './newtab.js';
+import { getFaviconUrl } from './shortcuts.js';
+import { debounce } from './debounce.js';
 import { SUGGESTION_LIMIT, DEBOUNCE_MS } from './config.js';
 import { trackBeforeLeaving, wakeWorker } from './telemetry.js';
 
@@ -20,22 +21,13 @@ export function normalizeUrl(input) {
   return `https://${trimmed}`;
 }
 
-export function debounce(fn, ms) {
-  let timer = null;
-  const debounced = (...args) => {
-    if (timer !== null) clearTimeout(timer);
-    timer = setTimeout(() => {
-      timer = null;
-      fn(...args);
-    }, ms);
-  };
-  debounced.cancel = () => {
-    if (timer !== null) {
-      clearTimeout(timer);
-      timer = null;
-    }
-  };
-  return debounced;
+/** For when no worker answers. Yields nothing without the history permission. */
+async function searchHistoryFromPage(query) {
+  try {
+    return await chrome.history.search({ text: query, maxResults: 10, startTime: 0 });
+  } catch {
+    return [];
+  }
 }
 
 export async function fetchHistorySuggestions(query) {
@@ -43,10 +35,9 @@ export async function fetchHistorySuggestions(query) {
 
   let results;
   try {
-    // also covers a page with no extension runtime: the lookup throws and yields nothing
     results = await chrome.runtime.sendMessage({ type: 'history-search', query });
   } catch {
-    return [];
+    results = await searchHistoryFromPage(query);
   }
   if (!Array.isArray(results)) return [];
 
@@ -164,6 +155,15 @@ export function handleKeyboardNavigation(event, { suggestionsContainer, searchIn
   }
 }
 
+/** Still the default search engine; Google is the last resort, so a submit never does nothing. */
+async function searchFromPage(query) {
+  try {
+    await chrome.search.query({ text: query, disposition: 'CURRENT_TAB' });
+  } catch {
+    window.location.href = `https://www.google.com/search?q=${encodeURIComponent(query)}`;
+  }
+}
+
 export function handleSearchSubmit(event, { searchInput, selectedUrl }) {
   if (event) event.preventDefault();
   if (!searchInput) return;
@@ -185,24 +185,19 @@ export function handleSearchSubmit(event, { searchInput, selectedUrl }) {
   }
 
   // The background worker hands the query to the browser's default search engine. If it
-  // cannot (no worker, the search permission was revoked, the message fails), search on
-  // the web directly so a submit never does nothing.
-  const searchOnWeb = () => {
-    window.location.href = `https://www.google.com/search?q=${encodeURIComponent(query)}`;
-  };
-
+  // cannot (no worker, or the message fails), the page asks the browser itself.
   if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) {
-    searchOnWeb();
+    searchFromPage(query);
     return;
   }
 
   try {
     Promise.resolve(chrome.runtime.sendMessage({ type: 'search-query', text: query, disposition: 'CURRENT_TAB' }))
       .then((response) => {
-        if (response?.ok === false) searchOnWeb();
-      }, searchOnWeb);
+        if (response?.ok === false) searchFromPage(query);
+      }, () => searchFromPage(query));
   } catch {
-    searchOnWeb();
+    searchFromPage(query);
   }
 }
 
@@ -213,6 +208,8 @@ if (SHOULD_INIT && typeof document !== 'undefined') {
 
   if (form && searchInput && suggestionsContainer) {
     let selectedSuggestion = null;
+    // closed by Escape or by leaving the box, until typing or coming back
+    let listClosed = false;
 
     function selectSuggestion(url) {
       // Enter can repeat the same choice while the page is still loading; count it once
@@ -229,12 +226,19 @@ if (SHOULD_INIT && typeof document !== 'undefined') {
 
     const debouncedFetch = debounce(async (query) => {
       const suggestions = await fetchHistorySuggestions(query);
+      // the text has changed since, or an arrow key has put a suggestion in the box
+      if (query !== searchInput.value.trim()) return;
       renderSuggestions(suggestions, suggestionsContainer, { onSelect: selectSuggestion });
+      // kept up to date while closed, for when focus reopens it
+      if (listClosed) suggestionsContainer.classList.add('hidden');
     }, DEBOUNCE_MS);
 
     searchInput.addEventListener('input', () => {
       wakeWorker();
       selectedSuggestion = null;
+      listClosed = false;
+      // Enter must act on the new text, not on what was highlighted before it
+      suggestionsContainer.querySelector('.search-suggestion-item.active')?.classList.remove('active');
       const query = searchInput.value.trim();
       if (query.length < 2) {
         suggestionsContainer.classList.add('hidden');
@@ -246,6 +250,7 @@ if (SHOULD_INIT && typeof document !== 'undefined') {
     });
 
     searchInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') listClosed = true;
       handleKeyboardNavigation(e, {
         suggestionsContainer,
         searchInput,
@@ -255,12 +260,14 @@ if (SHOULD_INIT && typeof document !== 'undefined') {
 
     let blurTimer = null;
     searchInput.addEventListener('blur', () => {
+      listClosed = true;
       blurTimer = setTimeout(() => {
         suggestionsContainer.classList.add('hidden');
       }, 150);
     });
 
     searchInput.addEventListener('focus', () => {
+      listClosed = false;
       if (blurTimer) {
         clearTimeout(blurTimer);
         blurTimer = null;

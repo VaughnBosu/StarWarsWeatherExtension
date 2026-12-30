@@ -25,9 +25,12 @@ import {
   getPreferredUnit,
   getShowExtrasInHyperspace,
   getShowGoogleApps,
+  getShowHyperspace,
   getShowSearchBar,
   getShowShortcuts,
+  getPinnedLinks,
   getVisitedPlanets,
+  isKessillionButtonClosed,
   readTelemetryState,
   writeTelemetryState
 } from './storage.js';
@@ -64,7 +67,9 @@ const COUNTER_KEYS = [
   'geocodeCalls',
   'errors',
   'offlineFallbacks',
-  'locationRetries'
+  'locationRetries',
+  'kessillionShown',
+  'googleAppsOpened'
 ];
 
 /** FNV-1a, 32-bit. Per-user sampling needs a hash stable across sessions and platforms. */
@@ -104,6 +109,8 @@ function emptyDay(date) {
     errors: 0,
     offlineFallbacks: 0,
     locationRetries: 0,
+    kessillionShown: 0,
+    googleAppsOpened: 0,
     planets: {},
     errorsSeen: [],
     // caps `page_error`; kept out of `errors`, which counts weather and location failures
@@ -131,9 +138,12 @@ function currentSettings() {
       language: getPreferredLanguage(),
       searchBar: getShowSearchBar(),
       shortcuts: getShowShortcuts(),
+      pinnedLinks: getPinnedLinks().length,
       googleApps: getShowGoogleApps(),
+      hyperspace: getShowHyperspace(),
       extrasInHyperspace: getShowExtrasInHyperspace(),
-      manualLocation: Boolean(getManualLocation())
+      manualLocation: Boolean(getManualLocation()),
+      kessillionClosed: isKessillionButtonClosed()
     };
   } catch {
     return {};
@@ -179,6 +189,8 @@ function queueRollup(state, day, partial) {
     errors: day.errors,
     offlineFallbacks: day.offlineFallbacks,
     locationRetries: day.locationRetries || 0,
+    kessillionShown: day.kessillionShown,
+    googleAppsOpened: day.googleAppsOpened,
     topPlanet: topPlanet(day.planets),
     planetsSeen,
     ...day.settings
@@ -405,7 +417,8 @@ function installFlushHooks() {
 export function recordTabOpen() {
   const state = withState((current) => {
     current.tabs += 1;
-    current.settings = currentSettings();
+    const { historySuggestions } = current.settings;
+    current.settings = { ...currentSettings(), historySuggestions };
   });
 
   // whatever an earlier page left before hearing back about
@@ -417,7 +430,28 @@ export function recordTabOpen() {
   }
 }
 
-/** How a render resolved: `cache_hit`, `loaded`, `error` or `offline`. */
+/** The history permission is that setting, and the browser answers too late for currentSettings(). */
+export function recordHistorySuggestions(enabled) {
+  withState((state) => {
+    state.settings = { ...state.settings, historySuggestions: enabled };
+  });
+}
+
+/** A new tab opened with the Kessillion button on it: what its clicks and closes are a share of. */
+export function recordKessillionShown() {
+  withState((state) => {
+    state.kessillionShown += 1;
+  });
+}
+
+/** The Google apps panel was opened. Counted here, as an event for each would be frequent. */
+export function recordGoogleAppsOpened() {
+  withState((state) => {
+    state.googleAppsOpened += 1;
+  });
+}
+
+/** How a render resolved: `cache_hit`, `loaded` or `error`. */
 export function recordTabOutcome(outcome, { planetId, planet, timeOfDay } = {}) {
   const state = withState((current) => {
     if (outcome === 'cache_hit') {
@@ -578,11 +612,11 @@ export function wakeWorker() {
 }
 
 /**
- * `track` for an event sent as the page navigates or closes. The SDK holds events in
- * memory for five seconds and has no page-close handling, so from the page they are lost;
- * the background worker outlives it. The message leaves synchronously, so callers can
- * navigate on the next line, but only if the worker is already running: one sent to a
- * sleeping worker is dropped when the page goes first. Such callers need wakeWorker().
+ * `track` for an event sent as the page navigates or closes. There the SDK makes one
+ * best-effort send on `pagehide`; the background worker outlives the page, so it can confirm
+ * the delivery and retry it. The message leaves synchronously, so callers can navigate on
+ * the next line, but only if the worker is already running: one sent to a sleeping worker
+ * is dropped when the page goes first. Such callers need wakeWorker().
  */
 export function trackBeforeLeaving(name, properties) {
   try {

@@ -39,13 +39,15 @@ export function getRuntime(config) {
 }
 
 // Fail a hung AWS call fast instead of holding a concurrency slot until the Lambda timeout.
+// Without throwOnRequestTimeout the SDK only logs a warning. A miss can spend the provider's
+// 3 s and then two hung table calls (write, lease release), which must fit in the Lambda's 8 s.
 const DYNAMO_CLIENT_OPTIONS = Object.freeze({
-  maxAttempts: 3,
-  requestHandler: { connectionTimeout: 1000, requestTimeout: 1500 }
+  maxAttempts: 2,
+  requestHandler: { connectionTimeout: 1000, requestTimeout: 1000, throwOnRequestTimeout: true }
 });
 const SECRETS_CLIENT_OPTIONS = Object.freeze({
   maxAttempts: 2,
-  requestHandler: { connectionTimeout: 1000, requestTimeout: 2000 }
+  requestHandler: { connectionTimeout: 1000, requestTimeout: 2000, throwOnRequestTimeout: true }
 });
 
 function buildRuntime(config) {

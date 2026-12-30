@@ -14,6 +14,8 @@ function getPassportElements() {
     exploreSettingsItem: document.getElementById('exploreSettingsItem'),
     exploreTourItem: document.getElementById('exploreTourItem'),
     explorePassportItem: document.getElementById('explorePassportItem'),
+    exploreTriviaItem: document.getElementById('exploreTriviaItem'),
+    triviaLink: document.getElementById('passportTriviaLink'),
     root: document.getElementById('passport'),
     panel: document.getElementById('passportPanel'),
     count: document.getElementById('passportCount'),
@@ -329,6 +331,8 @@ function updateExploreLabels(localization) {
     exploreSettingsItem,
     exploreTourItem,
     explorePassportItem,
+    exploreTriviaItem,
+    triviaLink,
     hint
   } = getPassportElements();
 
@@ -355,6 +359,15 @@ function updateExploreLabels(localization) {
     explorePassportItem,
     localization?.getMessage?.('passport_title') || 'Planet Passport'
   );
+  setMenuItemLabel(
+    exploreTriviaItem,
+    localization?.getMessage?.('trivia_link') || "Play Today's Kessillion"
+  );
+
+  if (triviaLink) {
+    triviaLink.textContent = localization?.getMessage?.('passport_trivia')
+      || "Know these worlds? Play today's Kessillion";
+  }
 
   if (hint) {
     hint.textContent = localization?.getMessage?.('passport_hint')
@@ -398,6 +411,8 @@ export function initPassport(localization) {
     exploreSettingsItem,
     exploreTourItem,
     explorePassportItem,
+    exploreTriviaItem,
+    triviaLink,
     root,
     panel,
     close
@@ -450,6 +465,13 @@ export function initPassport(localization) {
       setPassportOpen(panel, true, root);
     });
   }
+
+  // plain links, so the browser opens them; these only close the menu and count the click
+  exploreTriviaItem?.addEventListener('click', () => {
+    setExploreOpen(explorePanel, exploreButton, false);
+    track('trivia_opened', { surface: 'explore' });
+  });
+  triviaLink?.addEventListener('click', () => track('trivia_opened', { surface: 'passport' }));
 
   if (close) {
     close.addEventListener('click', (event) => {

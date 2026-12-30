@@ -1,64 +1,83 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
-	<title>Star Wars Weather FAQ</title>
-	<link rel="stylesheet" href="./faq.css">
-	<meta charset="UTF-8">
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Star Wars Weather FAQ</title>
+    <link rel="stylesheet" href="./theme.css">
+    <link rel="stylesheet" href="./faq.css">
 </head>
-
 <body>
-	<div class="container">
-		<img class="logo" src="./assets/logo.webp" alt="Star Wars Weather Logo">
-		<h2>FAQ</h2>
-		<h3 id="settings">How do I change the temperature unit / language? </h3>
-		<p>To access all available settings, click on the puzzle piece icon located in the top right corner of your
-			Chrome/Firefox browser and choose "Star Wars Weather" from the options. This will open a dropdown menu from which
-			you can make your desired changes. On the new tab page you can also open the Explore menu and choose
-			"Settings".</p>
-		<br>
+    <main>
+        <img class="logo" src="./assets/logo.webp" alt="">
+        <h1>FAQ</h1>
 
-		<h3 id="bookmarks">Where did my bookmarks go? </h3>
-		<p>Bookmarks automatically get hidden but it is very easy to show them, simply press ctrl+shift+b (command+shift+b on a mac). </p>
-		<br>
+        <section id="settings">
+            <h2>How do I change °F, °C or the language?</h2>
+            <p>On the new tab, open Explore at the bottom left and choose Settings. You can also click the puzzle piece in your browser’s toolbar and choose Star Wars Weather.</p>
+        </section>
 
-		<h3 id="location-services"> How do I turn on location services?</h3>
-		<ol>
-			<li>Click on the three dots (More) icon located in the top right-hand corner of the browser window.</li>
-			<li>Click on "Settings" from the dropdown menu.</li>
-			<li>On The right side, click "privacy and security"</li>
-			<li>Click on "Site settings".</li>
-			<li>Scroll down and click on "Location".</li>
-			<li>Click "Sites can ask for your location" to turn it on.</li>
-		</ol>
-		<h4>IMPORTANT: If you are using a Mac, please follow these sets of instructions also:</h4>
-		<ol>
-			<li>Click on the Apple menu icon located in the top left-hand corner of your screen.</li>
-			<li>Click on "System Settings" from the dropdown menu.</li>
-			<li>Click on "Privacy &amp; Security".</li>
-			<li>Click on "Location Services" and make sure it is turned on.</li>
-			<li>Find your browser (for example "Google Chrome") in the list of apps and turn it on.</li>
-		</ol>
-		<p>Prefer not to share your location? Open Settings and search for your city under "Manual location" instead.</p>
-		
-		<h3 id="chrome-footer">There is a weird footer that says "Star Wars Weather" at the bottom of my screen, how do I remove it?</h3>
-		<p>Chrome automatically adds this, to remove it: right-click on the gray Chrome footer at the bottom and select "Hide Chrome footer". This will give you the full clean experience.</p>
-		<br>
+        <section id="location-services">
+            <h2>How do I unblock my location?</h2>
+            <p>It’s usually blocked in your computer’s own settings.</p>
+            <h3>On a Mac</h3>
+            <ol>
+                <li>Open the Apple menu and choose System Settings.</li>
+                <li>Go to Privacy &amp; Security, then Location Services, and turn it on.</li>
+                <li>Turn on your browser in the list, then restart the browser.</li>
+            </ol>
+            <h3>On Windows</h3>
+            <ol>
+                <li>Open Settings from the Start menu.</li>
+                <li>Go to Privacy &amp; security, then Location.</li>
+                <li>Turn on Location services and Let desktop apps access your location.</li>
+            </ol>
+            <p>Then open a new tab. If you’re still in setup, choose “Try my location again”.</p>
+            <p>Or type your city in Settings. If several places share the name, add the country, like “Paris, FR”.</p>
+        </section>
 
-		<h3 id="update-frequency">How often does the extension update the weather information?</h3>
-		<p>The extension will get the most accurate weather information when you open a new tab. It will keep that
-			information stored for up to one hour. For example, if you open a new tab at 8:37, the extension will keep
-			the weather information stored until 9:37. This is done to make sure the information is accurate and to reduce the
-			time it takes to load the information again. If you travel to a new area, the weather updates sooner.</p>
+        <section id="history-suggestions">
+            <h2>What happens to my browsing history?</h2>
+            <p>Nothing, unless “Suggestions from my history” is on in Settings, under Search bar. Your browser may ask you to allow it to be read. If you turned on the search bar before version 3.0, it may already be on.</p>
+            <p>The search happens inside your browser, and I never receive your history. Site icons load from Google, so Google sees the name of each site that’s suggested, but not which page.</p>
+            <p>Turning it off gives the permission back. The search bar works without it.</p>
+        </section>
 
-		<h3 id="weather-data">Where does the weather data come from?</h3>
-		<p>Weather and place-name data is provided by <a href="https://openweathermap.org/">OpenWeather</a>.</p>
+        <section id="pinned-links">
+            <h2>How do I add my own links?</h2>
+            <p>Open Settings and add up to 7 under Pinned links. They come before your most visited sites and are saved only in this browser. A narrow window shows fewer of them, and a very short one shows none.</p>
+        </section>
 
-		<h3 id="hyperspace-loop">The hyperspace loading screen is looping forever, what do I do?</h3>
-			<p>First, make sure that you have location services on, you can do this by following the instructions above, or choose
-			your city in Settings. If you have done that properly, and it still doesn't work, report the issue <a
-				href="https://github.com/vaughnbosu/StarWarsWeatherExtension/issues">here</a> or <a
-				href="https://chrome.google.com/webstore/detail/star-wars-weather/hjphhbgleggdljkdlmlblbamlnkmdgag?hl=en&authuser=0">here</a> on the "support" tab, and I will respond ASAP.</p>
-	</div>
+        <section id="hyperspace-off">
+            <h2>How do I turn off hyperspace?</h2>
+            <p>Open Settings and turn off “Bright, fast hyperspace animation”. It’s bright, fast-moving light, so it starts off if your device is set to reduce motion.</p>
+        </section>
+
+        <section id="hyperspace-loop">
+            <h2>What if hyperspace never ends?</h2>
+            <p>It should end within half a minute. If your browser is asking for your location, answer that first.</p>
+            <p>Still going? Click the puzzle piece in your browser’s toolbar, choose Star Wars Weather and type your city. If that doesn’t help, <a target="_blank" rel="noopener" href="https://github.com/vaughnbosu/StarWarsWeatherExtension/issues">tell me on GitHub</a> or on the Support tab in the <a target="_blank" rel="noopener" href="https://chrome.google.com/webstore/detail/star-wars-weather/hjphhbgleggdljkdlmlblbamlnkmdgag">Chrome Web Store</a>.</p>
+        </section>
+
+        <section id="update-frequency">
+            <h2>How often does the weather update?</h2>
+            <p>About once an hour, when you open a new tab. If you use your location and move to a new area, it updates sooner. A tab you leave open doesn’t update by itself.</p>
+        </section>
+
+        <section id="weather-data">
+            <h2>Where does the weather come from?</h2>
+            <p>Weather and place names come from <a target="_blank" rel="noopener" href="https://openweathermap.org/">OpenWeather</a>.</p>
+        </section>
+
+        <section id="bookmarks">
+            <h2>Where did my bookmarks go?</h2>
+            <p>They’re still there. Your browser may hide the bookmarks bar on this page. Press Ctrl+Shift+B, or Command+Shift+B on a Mac, to show it.</p>
+        </section>
+
+        <section id="chrome-footer">
+            <h2>How do I remove the bar at the bottom that says Star Wars Weather?</h2>
+            <p>Chrome adds that bar. Right-click it and choose the option to hide it.</p>
+        </section>
+    </main>
 </body>
-
 </html>

@@ -13,3 +13,21 @@ export async function requestOptionalPermissions(permissions) {
     return false;
   }
 }
+
+/** Whether every listed permission is held now. False when the browser cannot say. */
+export async function hasOptionalPermissions(permissions) {
+  try {
+    return Boolean(await chrome.permissions.contains({ permissions }));
+  } catch {
+    return false;
+  }
+}
+
+/** Gives permissions back. True when the browser confirms they are gone. */
+export async function releaseOptionalPermissions(permissions) {
+  try {
+    return Boolean(await chrome.permissions.remove({ permissions }));
+  } catch {
+    return false;
+  }
+}

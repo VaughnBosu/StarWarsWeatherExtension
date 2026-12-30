@@ -88,6 +88,13 @@ export const GEOCODE_QUERY_CACHE_MAX_ENTRIES = 12;
 
 /** Hyperspace hold before revealing a planet (non-cache loads only). */
 export const HYPERSPACE_MIN_MS = 3000;
+export const HYPERSPACE_VIDEO_PATH = '/public/assets/hyperspace.mp4';
+
+/** The same on the setup page, counted from when the city's name appears. */
+export const SETUP_HYPERSPACE_MIN_MS = 1500;
+
+/** How long someone has the extension before the new tab shows the Kessillion button. */
+export const KESSILLION_MIN_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 export const DEGREE_SYMBOL = '\u00B0';
 
@@ -97,6 +104,11 @@ export const SHORTCUT_ROW_MAX_WIDTH = 560;
 export const SHORTCUT_TILE_WIDTH = 64;
 export const SHORTCUT_GAP = 16;
 export const FAVICON_SIZE = 32;
+
+/** One full row of the new tab. */
+export const MAX_PINNED_LINKS = MAX_SHORTCUTS;
+/** Must match the name box's maxlength in options.html. */
+export const PINNED_TITLE_MAX_LENGTH = 40;
 
 export const SUGGESTION_LIMIT = 5;
 export const DEBOUNCE_MS = 200;

@@ -1,103 +1,99 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta http-equiv="X-UA-Compatible" content="IE=edge">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Star Wars Weather</title>
-    <link rel="stylesheet" href="/public/popup.css">
+    <link rel="stylesheet" href="/public/theme.css">
+    <link rel="stylesheet" href="/public/settings.css">
 </head>
-<body>
-    <div class="main">
-        <header class="hero">
-            <h1 class="hero__title" data-i18n="popup_title"></h1>
-            <p class="hero__subtitle" data-i18n="popup_subtitle"></p>
-        </header>
+<body class="popup">
+    <header class="masthead">
+        <div class="planet" aria-hidden="true"><img id="planetPicture" class="planet__picture" alt=""></div>
+        <img class="masthead__logo" src="./assets/icons/icon128.png" alt="">
+        <h1 class="masthead__name" data-i18n="popup_title"></h1>
+    </header>
 
-        <div class="card-grid">
-            <section class="card">
-                <h2 class="card__title" data-i18n="popup_newtab_title"></h2>
-                <div class="checkbox-group">
-                    <label class="checkbox-option">
-                        <input id="showSearchBar" type="checkbox">
-                        <span data-i18n="popup_show_search_bar"></span>
+    <main class="settings">
+        <fieldset>
+            <legend class="group__title" data-i18n="onboarding_show"></legend>
+            <label class="switch__row">
+                <input id="showSearchBar" type="checkbox" role="switch">
+                <span class="switch__track"></span>
+                <span class="switch__name" data-i18n="onboarding_search_bar"></span>
+            </label>
+            <div id="historySuggestionsOption" class="suboption" hidden>
+                <label class="switch__row">
+                    <input id="showHistorySuggestions" type="checkbox" role="switch">
+                    <span class="switch__track"></span>
+                    <span class="switch__name" data-i18n="popup_show_history_suggestions"></span>
+                </label>
+            </div>
+            <label class="switch__row">
+                <input id="showShortcuts" type="checkbox" role="switch">
+                <span class="switch__track"></span>
+                <span class="switch__name" data-i18n="onboarding_sites"></span>
+            </label>
+            <label class="switch__row">
+                <input id="showGoogleApps" type="checkbox" role="switch">
+                <span class="switch__track"></span>
+                <span class="switch__name" data-i18n="onboarding_google_apps"></span>
+            </label>
+            <label class="switch__row">
+                <input id="showHyperspace" type="checkbox" role="switch">
+                <span class="switch__track"></span>
+                <span class="switch__name" data-i18n="popup_show_hyperspace"></span>
+            </label>
+            <div class="suboption">
+                <label class="switch__row">
+                    <input id="showExtrasInHyperspace" type="checkbox" role="switch">
+                    <span class="switch__track"></span>
+                    <span class="switch__name" data-i18n="popup_show_extras_hyperspace"></span>
+                </label>
+            </div>
+        </fieldset>
+
+        <section class="group">
+            <h2 class="group__title" id="cityTitle" data-i18n="popup_manual_location_title"></h2>
+            <div class="search-row">
+                <input id="manualLocationInput" type="text" class="text-input" autocomplete="off" spellcheck="false" aria-labelledby="cityTitle" data-i18n-placeholder="popup_manual_location_placeholder">
+                <button type="button" id="manualLocationSearch" class="button" data-i18n="popup_manual_location_search"></button>
+            </div>
+            <div id="manualLocationResults" class="selection-list" aria-live="polite"></div>
+            <button type="button" id="manualLocationClear" class="link" data-i18n="onboarding_use_location" hidden></button>
+        </section>
+
+        <div class="group choices">
+            <fieldset>
+                <legend class="visually-hidden" data-i18n="onboarding_units_label"></legend>
+                <div class="units">
+                    <label class="unit">
+                        <input type="radio" name="temp" value="fahrenheit" data-i18n-aria-label="units_fahrenheit_label" checked>
+                        <span class="unit__value">°F</span>
                     </label>
-                    <label class="checkbox-option">
-                        <input id="showShortcuts" type="checkbox">
-                        <span data-i18n="popup_show_shortcuts"></span>
-                    </label>
-                    <label class="checkbox-option">
-                        <input id="showGoogleApps" type="checkbox">
-                        <span data-i18n="popup_show_google_apps"></span>
-                    </label>
-                    <label class="checkbox-option">
-                        <input id="showExtrasInHyperspace" type="checkbox">
-                        <span data-i18n="popup_show_extras_hyperspace"></span>
+                    <label class="unit">
+                        <input type="radio" name="temp" value="celsius" data-i18n-aria-label="units_celsius_label">
+                        <span class="unit__value">°C</span>
                     </label>
                 </div>
-                <p class="hint" data-i18n="popup_newtab_hint"></p>
-            </section>
-
-            <section class="card">
-                <h2 class="card__title" data-i18n="popup_units_title"></h2>
-                <div class="radio-group">
-                    <label class="radio-option">
-                        <input id="fahrenheit" type="radio" name="temp" value="fahrenheit" checked>
-                        <span data-i18n="units_fahrenheit_label"></span>
-                    </label>
-                    <label class="radio-option">
-                        <input id="celsius" type="radio" name="temp" value="celsius">
-                        <span data-i18n="units_celsius_label"></span>
-                    </label>
+            </fieldset>
+            <fieldset>
+                <legend class="visually-hidden" data-i18n="onboarding_language_label"></legend>
+                <div class="languages">
+                    <label class="language"><input type="radio" name="lang" value="English" checked><span lang="en">English</span></label>
+                    <label class="language"><input type="radio" name="lang" value="Spanish"><span lang="es">Español</span></label>
+                    <label class="language"><input type="radio" name="lang" value="Chinese"><span lang="zh-TW">繁體中文</span></label>
                 </div>
-                <p class="hint" data-i18n="popup_units_hint"></p>
-            </section>
-
-            <section class="card">
-                <h2 class="card__title" data-i18n="popup_language_title"></h2>
-                <div class="radio-group">
-                    <label class="radio-option">
-                        <input id="en" type="radio" name="lang" value="English" checked>
-                        <span data-i18n="language_english_label"></span>
-                    </label>
-                    <label class="radio-option">
-                        <input id="es" type="radio" name="lang" value="Spanish">
-                        <span data-i18n="language_spanish_label"></span>
-                    </label>
-                    <label class="radio-option">
-                        <input id="zh" type="radio" name="lang" value="Chinese">
-                        <span data-i18n="language_chinese_label"></span>
-                    </label>
-                </div>
-                <p class="hint" data-i18n="popup_language_hint"></p>
-                <p class="hint" data-i18n-html="popup_language_report"></p>
-            </section>
-
-            <section class="card">
-                <h2 class="card__title" data-i18n="popup_manual_location_title"></h2>
-                <div class="input-group">
-                    <div class="input-row">
-                        <input id="manualLocationInput" type="text" class="text-input" data-i18n-placeholder="popup_manual_location_placeholder">
-                        <button type="button" id="manualLocationSearch" class="button button--primary" data-i18n="popup_manual_location_search"></button>
-                        <button type="button" id="manualLocationClear" class="button" data-i18n="popup_manual_location_clear"></button>
-                    </div>
-                    <div id="manualLocationResults" class="selection-list" role="listbox"></div>
-                </div>
-                <p class="hint" data-i18n="popup_manual_location_hint"></p>
-            </section>
-
-            <section class="card">
-                <h2 class="card__title" data-i18n="popup_links_title"></h2>
-                <ul class="link-list">
-                    <li data-i18n-html="popup_link_rate"></li>
-                    <li data-i18n-html="popup_link_bug"></li>
-                    <li data-i18n-html="popup_link_source"></li>
-                    <li data-i18n-html="popup_link_author"></li>
-                    <li data-i18n-html="popup_link_survey"></li>
-                </ul>
-            </section>
+            </fieldset>
         </div>
-    </div>
+
+        <ul class="links">
+            <li><a href="./options.html" target="_blank" rel="noopener" data-i18n="popup_all_settings"></a></li>
+            <li><a href="./options.html#pinnedLinks" target="_blank" rel="noopener" data-i18n="popup_pinned_title"></a></li>
+            <li><a id="rateLink" href="https://chrome.google.com/webstore/detail/star-wars-weather/hjphhbgleggdljkdlmlblbamlnkmdgag" target="_blank" rel="noopener" data-i18n="popup_link_rate"></a></li>
+        </ul>
+    </main>
+
     <script type="module" src="/src/env.js"></script>
     <script type="module" src="/src/popup.js"></script>
 </body>

@@ -1,0 +1,264 @@
+/* Shared by setup, settings, the toolbar popup and the FAQ. */
+/* Each picture brings its own colours. --ink is the type and the filled buttons. --ground is
+   the shade behind the type, and the words on filled buttons. They are registered
+   so that they change together with the pictures. */
+@property --ink {
+    syntax: "<color>";
+    inherits: true;
+    initial-value: #fbf7ee;
+}
+
+@property --ground {
+    syntax: "<color>";
+    inherits: true;
+    initial-value: #35191a;
+}
+
+:root {
+    --ink: #fbf7ee;
+    --ground: #35191a;
+    /* quiet pictures keep more of their light, busy ones need the full shade */
+    --shade: 1;
+    --display: "Avenir Next Condensed", Bahnschrift, "Roboto Condensed", "Liberation Sans Narrow", "Arial Narrow", sans-serif;
+    --text: "Avenir Next", "Segoe UI Variable Text", "Segoe UI", Roboto, "Noto Sans", system-ui, sans-serif;
+    --edge: clamp(20px, 4vw, 64px);
+    font-size: clamp(100%, 0.9vw, 137%);
+    /* Ink and ground can change places, and fading both would pass through one grey with no
+       words in it. So the ink flips at once, as the ground reaches the middle. */
+    transition: --ink 0s 0.3s, --ground 0.6s linear;
+}
+
+:root:lang(zh) {
+    --display: "PingFang TC", "Microsoft JhengHei UI", "Microsoft JhengHei", "Noto Sans TC", "Noto Sans CJK TC", sans-serif;
+    --text: var(--display);
+}
+
+* {
+    box-sizing: border-box;
+    margin: 0;
+}
+
+[hidden] {
+    display: none !important;
+}
+
+button,
+a,
+input {
+    font: inherit;
+    color: inherit;
+}
+
+button {
+    padding: 0;
+    border: 0;
+    background: none;
+    cursor: pointer;
+}
+
+:focus-visible {
+    outline: 3px solid var(--ink);
+    outline-offset: 4px;
+    border-radius: 6px;
+}
+
+.visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+/* ---------- colours of each picture ---------- */
+
+[data-scene="hyperspace"] { --ground: #050a18; }
+[data-scene="hoth"] { --ground: #dfe6ea; --ink: #17242b; --shade: 0.45; }
+[data-scene="hothNight"] { --ground: #1d2f4e; }
+[data-scene="kamino"] { --ground: #20262a; --shade: 0.45; }
+[data-scene="kaminoNight"] { --ground: #07191f; }
+[data-scene="endor"] { --ground: #171d10; }
+[data-scene="endorNight"] { --ground: #10111c; }
+[data-scene="ahchTo"] { --ground: #171b14; }
+[data-scene="ahchToNight"] { --ground: #070f1a; }
+[data-scene="bespin"] { --ground: #dce9f6; --ink: #1b2f4d; }
+[data-scene="bespinNight"] { --ground: #32170f; }
+[data-scene="geonosis"] { --ground: #40200f; }
+[data-scene="geonosisNight"] { --ground: #0b1424; }
+[data-scene="scarif"] { --ground: #1b260e; }
+[data-scene="scarifNight"] { --ground: #2a211f; }
+[data-scene="dagobah"] { --ground: #1b1c15; }
+[data-scene="dagobahNight"] { --ground: #091115; }
+[data-scene="nevarro"] { --ground: #171b1c; }
+[data-scene="nevarroNight"] { --ground: #09111c; }
+[data-scene="naboo"] { --ground: #1c2717; }
+[data-scene="nabooNight"] { --ground: #1b1d2b; }
+[data-scene="coruscant"] { --ground: #26262a; }
+[data-scene="coruscantNight"] { --ground: #0c131d; }
+[data-scene="tatooine"] { --ground: #35191a; --shade: 0.4; }
+[data-scene="tatooineNight"] { --ground: #161319; }
+[data-scene="mustafar"] { --ground: #17191c; }
+[data-scene="mustafarNight"] { --ground: #2b0508; }
+
+/* ---------- controls ---------- */
+
+.languages {
+    display: flex;
+    gap: 4px;
+    margin: 0 -10px 0 auto;
+    padding: 0;
+    border: 0;
+}
+
+.language {
+    position: relative;
+    padding: 10px;
+    white-space: nowrap;
+}
+
+.language span {
+    padding-bottom: 3px;
+    border-bottom: 2px solid transparent;
+}
+
+.language:hover span,
+.language input:checked + span {
+    border-color: currentColor;
+}
+
+/* the real controls lie invisible over their labels */
+.language input,
+.unit input,
+.switch__row input {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    opacity: 0;
+    cursor: pointer;
+}
+
+label:has(input:focus-visible) {
+    outline: 3px solid var(--ink);
+    outline-offset: 4px;
+    border-radius: 6px;
+}
+
+.units {
+    display: flex;
+    gap: 26px;
+    padding: 0;
+    border: 0;
+}
+
+.unit {
+    position: relative;
+    font: 600 2.25rem/1 var(--display);
+}
+
+.unit__value {
+    display: block;
+    min-width: 1.2em;
+    padding: 6px 0 8px;
+    border-bottom: 4px solid transparent;
+    opacity: 0.68;
+}
+
+.unit:hover .unit__value,
+.unit input:checked + .unit__value {
+    opacity: 1;
+}
+
+.unit input:checked + .unit__value {
+    border-color: currentColor;
+}
+
+/* read as a list: names down the left, switches down the right */
+.switch__name {
+    order: -1;
+    font-size: 1.25rem;
+}
+
+.switch__track {
+    position: relative;
+    flex: none;
+    width: 54px;
+    height: 32px;
+    border: 2px solid var(--ink);
+    border-radius: 16px;
+    transition: background 0.2s;
+}
+
+.switch__track::after {
+    content: "";
+    position: absolute;
+    top: 4px;
+    left: 4px;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: var(--ink);
+    transition: transform 0.2s, background 0.2s;
+}
+
+input:checked + .switch__track {
+    background: var(--ink);
+}
+
+input:checked + .switch__track::after {
+    background: var(--ground);
+    transform: translateX(22px);
+}
+
+/* ---------- high contrast ---------- */
+
+/* Backgrounds are overridden here and clear borders show, and both are how state is drawn. */
+@media (forced-colors: active) {
+    .button {
+        border: 2px solid;
+    }
+
+    .language span,
+    .unit__value {
+        border-color: Canvas;
+    }
+
+    .language input:checked + span,
+    .unit input:checked + .unit__value {
+        border-color: Highlight;
+    }
+
+    .switch__track,
+    .switch__track::after {
+        forced-color-adjust: none;
+    }
+
+    .switch__track {
+        border-color: ButtonText;
+    }
+
+    .switch__track::after {
+        background: ButtonText;
+    }
+
+    input:checked + .switch__track {
+        border-color: Highlight;
+        background: Highlight;
+    }
+
+    input:checked + .switch__track::after {
+        background: HighlightText;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation: none !important;
+        transition: none !important;
+    }
+}

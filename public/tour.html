@@ -2,7 +2,6 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta http-equiv="X-UA-Compatible" content="IE=edge">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Tour the Galaxy</title>
     <link rel="stylesheet" href="/public/tour.css">
@@ -43,7 +42,6 @@
                         type="button"
                         id="tourDay"
                         class="tour-time__option"
-                        data-tour-time="day"
                         aria-pressed="true"
                     >
                         <span data-i18n="popup_tour_day">Day</span>
@@ -52,7 +50,6 @@
                         type="button"
                         id="tourNight"
                         class="tour-time__option"
-                        data-tour-time="night"
                         aria-pressed="false"
                     >
                         <span data-i18n="popup_tour_night">Night</span>
@@ -61,12 +58,9 @@
 
                 <button type="button" id="tourNext" class="tour-nav" data-i18n="popup_tour_next">Next</button>
             </div>
-
-            <p class="tour-hint" data-i18n="tour_keyboard_hint">Use ← → to change worlds</p>
         </main>
     </div>
 
-    <script type="module" src="/src/env.js"></script>
     <script type="module" src="/src/tourPage.js"></script>
 </body>
 </html>

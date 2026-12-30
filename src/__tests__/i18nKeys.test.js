@@ -1,10 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
-import { PLANET_RULES, explainMatch } from '../planets.js';
+import { PLANET_RULES } from '../planets.js';
 
 const ROOT = join(import.meta.dir, '..', '..');
-const LOCALES = ['en', 'es', 'zh_TW'];
+const LOCALES = readdirSync(join(ROOT, '_locales'), { withFileTypes: true })
+  .filter((entry) => entry.isDirectory())
+  .map((entry) => entry.name);
 
 const messages = Object.fromEntries(LOCALES.map((locale) => [
   locale,
@@ -29,16 +31,19 @@ const dynamicKeys = [
     `planet_${rule.id}_summary`,
     `planet_${rule.id}_description`,
     rule.requirement.key
-  ]),
-  ...['search', 'shortcuts', 'google_apps'].flatMap((feature) => [
-    `onboarding_done_${feature}_on`,
-    `onboarding_done_${feature}_off`
   ])
 ];
 
 function referencedKeys() {
   const keys = new Set(dynamicKeys);
-  for (const match of sourceText.matchAll(/getMessage\??\.?\(\s*'([\w]+)'/g)) {
+  // the first argument can choose between two keys
+  for (const [, firstArgument] of sourceText.matchAll(/(?:getMessage|message)\??\.?\(([^,)]*)/g)) {
+    for (const match of firstArgument.matchAll(/'(\w+)'/g)) {
+      keys.add(match[1]);
+    }
+  }
+  // tables and options that hold a key for later: `key: 'x_y'`, `titleKey: 'x_y'`
+  for (const match of sourceText.matchAll(/\b\w*key:\s*'(\w+_\w+)'/gi)) {
     keys.add(match[1]);
   }
   for (const match of pageText.matchAll(/data-i18n(?:-[a-z-]+)?="([\w]+)"/g)) {
@@ -47,8 +52,8 @@ function referencedKeys() {
   for (const match of manifestText.matchAll(/__MSG_(\w+)__/g)) {
     keys.add(match[1]);
   }
-  // explainMatch returns its keys rather than passing them to getMessage
-  for (const match of sourceText.matchAll(/'(planet_reason_\w+)'/g)) {
+  // the setup page's tables hold keys rather than passing them to getMessage
+  for (const match of sourceText.matchAll(/'((?:onboarding_start|onboarding_found)_\w+)'/g)) {
     keys.add(match[1]);
   }
   return keys;
@@ -66,6 +71,34 @@ describe('i18n keys', () => {
       expect(Object.keys(messages[locale]).sort()).toEqual(englishKeys);
       const blank = englishKeys.filter((key) => !messages[locale][key].message?.trim());
       expect(blank).toEqual([]);
+    });
+  });
+
+  test('markup is only in messages the pages insert as HTML', () => {
+    const htmlKeys = [...pageText.matchAll(/data-i18n-html="(\w+)"/g)].map((match) => match[1]);
+    expect(htmlKeys.length).toBeGreaterThan(0);
+    LOCALES.forEach((locale) => {
+      const withMarkup = Object.keys(messages[locale])
+        .filter((key) => /<\/?[a-z]|&\w+;/i.test(messages[locale][key].message));
+      expect(withMarkup.filter((key) => !htmlKeys.includes(key))).toEqual([]);
+    });
+  });
+
+  // a tag lost or changed in translation breaks the link, or opens it on top of settings
+  test('translations keep the tags of the English message', () => {
+    const tags = (locale, key) => (messages[locale][key].message.match(/<[^>]+>/g) ?? []).sort();
+    LOCALES.forEach((locale) => {
+      const changed = Object.keys(messages.en)
+        .filter((key) => tags(locale, key).join() !== tags('en', key).join());
+      expect(changed).toEqual([]);
+    });
+  });
+
+  // Chrome Web Store turns away an upload that goes over either
+  test('the name and description fit the store limits in every language', () => {
+    LOCALES.forEach((locale) => {
+      expect(messages[locale].extensionName.message.length).toBeLessThanOrEqual(75);
+      expect(messages[locale].extensionDescription.message.length).toBeLessThanOrEqual(132);
     });
   });
 
@@ -90,11 +123,5 @@ describe('i18n keys', () => {
     const quoted = (key) => sourceText.includes(`'${key}'`);
     const unused = Object.keys(messages.en).filter((key) => !referenced.has(key) && !quoted(key));
     expect(unused).toEqual([]);
-  });
-
-  test('every planet rule resolves to a reason key that exists', () => {
-    PLANET_RULES.forEach((rule) => {
-      expect(messages.en[explainMatch(rule, {})]?.message).toBeTruthy();
-    });
   });
 });
